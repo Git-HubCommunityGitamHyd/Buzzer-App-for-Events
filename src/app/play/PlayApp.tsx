@@ -1,10 +1,10 @@
 "use client";
-// Team screen: sign in, join the session, and buzz. Mobile-first; on wide screens the
-// leaderboard sits beside the buzzer.
+// Team screen: sign in and buzz. Signing in checks the team in for the open event.
+// Mobile-first; on wide screens the leaderboard sits beside the buzzer.
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { GearSix, Ranking, SignOut, SpeakerHigh, Vibrate } from "@phosphor-icons/react";
 import { BuzzerButton, type BuzzerLook } from "@/components/BuzzerButton";
-import { Leaderboard, rankOf } from "@/components/Leaderboard";
+import { Leaderboard } from "@/components/Leaderboard";
 import { Sheet } from "@/components/Sheet";
 import { Button, ConnectionBadge, Field, Input, Logo, Spinner, TeamSwatch, useToast } from "@/components/ui";
 import { useGame } from "@/hooks/useGame";
@@ -72,7 +72,7 @@ type Status = { look: BuzzerLook; label: string; sub?: string; canBuzz: boolean 
 /** Works out what the buzzer should show from the live snapshot. */
 function buzzerStatus(s: GameSnapshot, teamId: string, pendingFor: string | null): Status {
   const q = s.question;
-  if (s.session?.status !== "live") return { look: "idle", label: "Wait", sub: "The host will start soon", canBuzz: false };
+  if (s.event?.status !== "live") return { look: "idle", label: "Wait", sub: "The host will start soon", canBuzz: false };
   if (!q) return { look: "idle", label: "Ready?", sub: "Waiting for the first question", canBuzz: false };
 
   const mine = q.buzzes.findIndex((b) => b.teamId === teamId);
@@ -84,15 +84,13 @@ function buzzerStatus(s: GameSnapshot, teamId: string, pendingFor: string | null
   }
 
   const buzz = q.buzzes[mine];
-  const round = s.session.round;
-  const isSteal = q.buzzes.slice(0, mine).some((b) => b.result === "wrong");
-  if (buzz.result === "correct") {
-    const pts = round ? (isSteal ? round.stealPoints : round.correctPoints) : 0;
-    return { look: "correct", label: "Correct", sub: `${signed(pts)} points`, canBuzz: false };
-  }
-  if (buzz.result === "wrong") {
-    const pts = round ? (isSteal ? round.stealWrongPoints : round.wrongPoints) : 0;
-    return { look: "wrong", label: "Wrong", sub: pts ? `${signed(pts)} points` : "No penalty on a steal", canBuzz: false };
+  if (buzz.result) {
+    return {
+      look: buzz.result,
+      label: buzz.result === "correct" ? "Correct" : "Wrong",
+      sub: buzz.points == null ? undefined : `${signed(buzz.points)} points`,
+      canBuzz: false,
+    };
   }
   if (q.answeringBuzzId === buzz.id) return { look: "answering", label: "Answer", sub: "It's your turn", canBuzz: false };
   if (q.status === "closed") return { look: "idle", label: ordinal(mine + 1), sub: "Question closed", canBuzz: false };
@@ -107,7 +105,6 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [pendingFor, setPendingFor] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
-  const [joining, setJoining] = useState(false);
   // TeamScreen only renders client-side (after the sign-in check), so storage is readable here.
   const [haptics, setHaptics] = useState(() => {
     try { return localStorage.getItem(HAPTICS_KEY) !== "off"; } catch { return true; }
@@ -120,17 +117,18 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   }, [connection, onSignOut]);
 
   const myTeam = snapshot?.teams.find((t) => t.id === teamId);
-  const joined = !!myTeam;
-  // Remember our last standing so the wrap-up screen can show it after the session ends.
-  if (myTeam && snapshot) {
-    const rank = rankOf(snapshot.teams, teamId);
-    if (lastScore?.score !== myTeam.score || lastScore.rank !== rank || lastScore.total !== snapshot.teams.length) {
-      setLastScore({ score: myTeam.score, rank, total: snapshot.teams.length });
+  const standing = snapshot?.teamStanding;
+  // Our team is in the snapshot only while our event is the open or live one.
+  const inEvent = !!myTeam;
+  // Remember our last standing so the wrap-up screen can show it after the event ends.
+  if (myTeam && standing) {
+    if (lastScore?.score !== myTeam.score || lastScore.rank !== standing.rank || lastScore.total !== standing.total) {
+      setLastScore({ score: myTeam.score, ...standing });
     }
   }
 
   // Keep the screen awake while playing so the buzzer is always one tap away.
-  useWakeLock(joined);
+  useWakeLock(inEvent);
 
   // Play a cue when the scorer calls our answer.
   const myBuzz = snapshot?.question?.buzzes.find((b) => b.teamId === teamId);
@@ -158,7 +156,7 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         const msg: Record<string, string> = {
           locked: "Buzzers are locked right now.",
           stale: "That question just ended.",
-          "not-live": "The session isn't live.",
+          "not-live": "The event isn't live yet.",
         };
         if (msg[res.reason]) toast.show(msg[res.reason], "info");
       }
@@ -170,45 +168,21 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     }
   };
 
-  const join = async () => {
-    unlockAudio();
-    setJoining(true);
-    try {
-      await api("/api/team", { action: "join" });
-    } catch (err) {
-      toast.show(err instanceof ApiError ? err.message : "Couldn't join.");
-    } finally {
-      setJoining(false);
-    }
-  };
-
-  const showBoard = !!snapshot?.showLeaderboardToTeams;
-  const rank = snapshot ? rankOf(snapshot.teams, teamId) : null;
+  const showBoard = !!snapshot?.event?.showLeaderboard;
 
   let body: React.ReactNode;
   if (!snapshot) {
     body = <div className="grid flex-1 place-items-center"><Spinner /></div>;
-  } else if (!snapshot.session) {
-    body = <SessionOver last={lastScore} />;
-  } else if (!joined) {
-    body = (
-      <div className="grid flex-1 place-content-center justify-items-center gap-6 text-center">
-        <div className="grid gap-2">
-          <p className="text-sm text-accent">{snapshot.session.name}</p>
-          <h1 className="text-3xl font-semibold tracking-tight">You&apos;re in, {me.teamName}</h1>
-          <p className="max-w-xs text-muted">Join the session so the host can see your team. You&apos;ll get the buzzer straight after.</p>
-        </div>
-        <Button size="lg" onClick={join} busy={joining} className="min-w-48">Join session</Button>
-      </div>
-    );
+  } else if (!snapshot.event || !inEvent) {
+    body = <EventOver last={lastScore} />;
   } else {
     const st = buzzerStatus(snapshot, teamId, pendingFor);
     const q = snapshot.question;
     body = (
       <div className="grid flex-1 content-center justify-items-center gap-8 py-6">
         <div className="grid justify-items-center gap-1 text-center">
-          <p className="text-sm font-medium text-muted">{snapshot.session.round?.name ?? "No round selected"}</p>
-          <p className="text-xl font-semibold">{q ? `Question ${q.number}` : snapshot.session.name}</p>
+          <p className="text-sm font-medium text-muted">{snapshot.event.round?.name ?? "No round selected"}</p>
+          <p className="text-xl font-semibold">{q ? `Question ${q.number}` : snapshot.event.name}</p>
         </div>
         <BuzzerButton look={st.look} label={st.label} sublabel={st.sub} onBuzz={st.canBuzz ? onBuzz : undefined} />
         <p className="tnum h-5 text-sm text-muted">
@@ -226,13 +200,13 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
           <div className="min-w-0">
             <p className="truncate font-semibold leading-tight">{me.teamName}</p>
             <p className="tnum text-sm leading-tight text-muted">
-              {myTeam ? `${myTeam.score} pts` : "Not joined"}
-              {myTeam && showBoard && rank ? `, ${ordinal(rank)} of ${snapshot!.teams.length}` : ""}
+              {myTeam ? `${myTeam.score} pts` : "Signed in"}
+              {myTeam && showBoard && standing ? `, ${ordinal(standing.rank)} of ${standing.total}` : ""}
             </p>
           </div>
         </div>
         <ConnectionBadge connection={connection} />
-        {showBoard && joined ? (
+        {showBoard && inEvent ? (
           <button onClick={() => setBoardOpen(true)} aria-label="Scores" className="grid size-10 place-items-center rounded-full text-muted transition-colors hover:bg-white/5 hover:text-fg lg:hidden">
             <Ranking size={20} />
           </button>
@@ -244,7 +218,7 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
 
       <div className="flex flex-1 gap-8">
         <main className="flex flex-1 flex-col">{body}</main>
-        {showBoard && joined && snapshot ? (
+        {showBoard && inEvent && snapshot ? (
           <aside className="panel hidden w-80 self-center p-4 lg:block">
             <h2 className="px-3 pb-2 text-sm font-medium text-muted">Leaderboard</h2>
             <Leaderboard teams={snapshot.teams} highlightId={teamId} />
@@ -252,8 +226,8 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         ) : null}
       </div>
 
-      <Sheet open={boardOpen} onClose={() => setBoardOpen(false)} title="Leaderboard">
-        {snapshot ? <Leaderboard teams={snapshot.teams} highlightId={teamId} /> : null}
+      <Sheet open={boardOpen && showBoard} onClose={() => setBoardOpen(false)} title="Leaderboard">
+        {showBoard && snapshot ? <Leaderboard teams={snapshot.teams} highlightId={teamId} /> : null}
       </Sheet>
 
       <Sheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Settings">
@@ -315,7 +289,7 @@ function SoundPicker({ current, onError }: { current: string; onError: (m: strin
   );
 }
 
-function SessionOver({ last }: { last: { score: number; rank: number | null; total: number } | null }) {
+function EventOver({ last }: { last: { score: number; rank: number | null; total: number } | null }) {
   return (
     <div className="grid flex-1 place-content-center justify-items-center gap-4 text-center">
       {last ? (
@@ -328,8 +302,8 @@ function SessionOver({ last }: { last: { score: number; rank: number | null; tot
         </>
       ) : (
         <>
-          <h1 className="text-3xl font-semibold tracking-tight">No session is open yet</h1>
-          <p className="max-w-xs text-muted">Keep this page open. The join button appears as soon as the host starts the game.</p>
+          <h1 className="text-3xl font-semibold tracking-tight">Your event isn&apos;t running</h1>
+          <p className="max-w-xs text-muted">Keep this page open. The buzzer appears as soon as the organisers open the event.</p>
         </>
       )}
     </div>

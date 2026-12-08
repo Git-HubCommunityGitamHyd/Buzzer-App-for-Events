@@ -62,7 +62,7 @@ export function Logo({ size = 32, withName = true }: { size?: number; withName?:
 
 const CONNECTION_COPY: Record<Connection, { label: string; color: string }> = {
   connecting: { label: "Connecting", color: "bg-warn" },
-  live: { label: "Live", color: "bg-accent" },
+  live: { label: "Connected", color: "bg-accent" },
   fallback: { label: "Reconnecting", color: "bg-warn" },
   "signed-out": { label: "Signed out", color: "bg-danger" },
 };

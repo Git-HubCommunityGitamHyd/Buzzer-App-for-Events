@@ -1,13 +1,7 @@
-// Applies db/schema.sql and seeds the default rounds (from the Tech Trivia rules slide)
-// when the rounds table is empty. Runs locally via `npm run db:migrate` and on Vercel builds.
-import { readFile } from "node:fs/promises";
+// Applies db/migrations/*.sql in name order, each once, each in its own transaction.
+// Runs locally via `npm run db:migrate` and on every Vercel build (vercel-build script).
+import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
-
-const DEFAULT_ROUNDS = [
-  { name: "Tech Basics", correct: 5, wrong: -3, steal: 3, stealWrong: 0 },
-  { name: "AI, Cloud & Dev", correct: 5, wrong: -3, steal: 3, stealWrong: 0 },
-  { name: "Programming", correct: 10, wrong: -5, steal: 5, stealWrong: 0 },
-];
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -15,22 +9,32 @@ if (!url) {
   process.exit(1);
 }
 
+const dir = new URL("../db/migrations/", import.meta.url);
 const client = new pg.Client({ connectionString: url });
 await client.connect();
 try {
-  const schema = await readFile(new URL("../db/schema.sql", import.meta.url), "utf8");
-  await client.query(schema);
+  await client.query(
+    "create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())",
+  );
+  // Two deploys migrating at once must not both apply the same file.
+  await client.query("select pg_advisory_lock(727274)");
+  const { rows } = await client.query("select name from schema_migrations");
+  const applied = new Set(rows.map((r) => r.name));
+  const files = (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort();
 
-  const { rows } = await client.query("select count(*)::int as n from rounds");
-  if (rows[0].n === 0) {
-    for (const [i, r] of DEFAULT_ROUNDS.entries()) {
-      await client.query(
-        `insert into rounds (name, position, correct_points, wrong_points, steal_points, steal_wrong_points)
-         values ($1, $2, $3, $4, $5, $6)`,
-        [r.name, i, r.correct, r.wrong, r.steal, r.stealWrong],
-      );
+  for (const file of files) {
+    if (applied.has(file)) continue;
+    const sql = await readFile(new URL(file, dir), "utf8");
+    await client.query("begin");
+    try {
+      await client.query(sql);
+      await client.query("insert into schema_migrations (name) values ($1)", [file]);
+      await client.query("commit");
+      console.log(`Applied ${file}`);
+    } catch (err) {
+      await client.query("rollback");
+      throw new Error(`Migration ${file} failed: ${err.message}`);
     }
-    console.log(`Seeded ${DEFAULT_ROUNDS.length} default rounds.`);
   }
   console.log("Database is up to date.");
 } finally {

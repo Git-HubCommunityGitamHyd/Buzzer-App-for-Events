@@ -12,7 +12,7 @@ export type Round = {
   stealWrongPoints: number;
 };
 
-export type SessionStatus = "lobby" | "live" | "ended";
+export type EventStatus = "draft" | "open" | "live" | "ended";
 export type QuestionStatus = "locked" | "open" | "closed";
 export type BuzzResult = "correct" | "wrong" | null;
 
@@ -22,6 +22,7 @@ export type Buzz = {
   /** Milliseconds after the first buzz of this question (0 for the first). */
   gapMs: number;
   result: BuzzResult;
+  points: number | null;
 };
 
 export type SnapshotTeam = {
@@ -29,19 +30,24 @@ export type SnapshotTeam = {
   name: string;
   color: string;
   sound: string;
+  /** Signed in at least once for this event. */
+  checkedIn: boolean;
   online: boolean;
   score: number;
 };
 
-/** Everything a live screen needs, pushed over /api/stream whenever the game changes. */
+/**
+ * Everything a live screen needs, pushed over /api/stream whenever the game changes.
+ * Teams get this with `staff` set to null, so question text and answers never reach them.
+ */
 export type GameSnapshot = {
   version: number;
-  eventName: string;
-  showLeaderboardToTeams: boolean;
-  session: {
+  orgName: string;
+  event: {
     id: string;
     name: string;
-    status: SessionStatus;
+    status: Exclude<EventStatus, "draft" | "ended">;
+    showLeaderboard: boolean;
     round: Round | null;
   } | null;
   question: {
@@ -52,12 +58,21 @@ export type GameSnapshot = {
     /** Buzz id of the team that should answer now, if any. */
     answeringBuzzId: string | null;
   } | null;
-  /** Teams that joined the active session, sorted by score (desc). */
+  /** Teams visible to this viewer, sorted by score (desc). */
   teams: SnapshotTeam[];
+  /** The signed-in team's own standing, including when the leaderboard is hidden. */
+  teamStanding?: { rank: number; total: number };
   rounds: Round[];
+  /** Staff-only extras. */
+  staff: {
+    /** The prepared question for the current number in this round, if the admin added one. */
+    prompt: { text: string; answer: string } | null;
+    /** How many prepared questions the current round has. */
+    promptCount: number;
+  } | null;
 };
 
-export type Me = { role: Role; teamId?: string; teamName?: string };
+export type Me = { role: Role; teamId?: string; teamName?: string; eventId?: string };
 
 export const BUZZER_SOUNDS = [
   { id: "classic", label: "Game show" },

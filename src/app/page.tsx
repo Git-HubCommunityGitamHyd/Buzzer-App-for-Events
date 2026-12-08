@@ -5,31 +5,35 @@ import { ArrowRight, ArrowUpRight, Lightning, CheckCircle, ArrowsClockwise, Hand
 import { DemoBuzzer } from "@/components/DemoBuzzer";
 import { buttonClass } from "@/components/button";
 import { Logo } from "@/components/ui";
-import { db } from "@/lib/db";
-import { toRound } from "@/lib/game";
-import { getSettings, type EventSettings } from "@/lib/settings";
+import { getFeaturedEvent, getOrg, type OrgSettings } from "@/lib/events";
 import type { Round } from "@/lib/types";
 
-const CLUB_URL = "https://ghcgitamhyd.club";
-
-const FALLBACK_SETTINGS: EventSettings = {
-  eventName: "Tech Trivia",
+const FALLBACK = {
+  name: "Tech Trivia",
   tagline: "Buzz first. Answer right. Climb the board.",
-  eventDate: "",
-  venue: "",
-  showLeaderboardToTeams: true,
+  meta: "",
+  showLeaderboard: true,
+  rounds: [] as Round[],
 };
+const FALLBACK_ORG: OrgSettings = { orgName: "GitHub Community GITAM Hyd", orgUrl: "https://ghcgitamhyd.club" };
 
-async function loadPublicData(): Promise<{ settings: EventSettings; rounds: Round[] }> {
+/** The upcoming or running event, or a generic page when none is set up (or the DB is down). */
+async function loadPublicData() {
   try {
-    const [settings, rounds] = await Promise.all([
-      getSettings(),
-      db().query("select * from rounds order by position, created_at"),
-    ]);
-    return { settings, rounds: rounds.rows.map(toRound) };
+    const [featured, org] = await Promise.all([getFeaturedEvent(), getOrg()]);
+    if (!featured) return { ...FALLBACK, org };
+    const { event, rounds } = featured;
+    return {
+      name: event.name,
+      tagline: event.tagline || FALLBACK.tagline,
+      meta: [event.eventDate, event.venue].filter(Boolean).join(", "),
+      showLeaderboard: event.showLeaderboard,
+      rounds,
+      org,
+    };
   } catch (err) {
     console.error("landing data unavailable", err);
-    return { settings: FALLBACK_SETTINGS, rounds: [] };
+    return { ...FALLBACK, org: FALLBACK_ORG };
   }
 }
 
@@ -51,19 +55,6 @@ export default function Home() {
       <Suspense fallback={<HeroSkeleton />}>
         <Content />
       </Suspense>
-
-      <footer className="mx-auto mt-24 flex max-w-6xl flex-col gap-6 px-4 pb-12 pt-8 text-sm text-muted sm:flex-row sm:items-center sm:justify-between sm:px-6">
-        <div className="flex items-center gap-4">
-          <Logo size={28} withName={false} />
-          <p>Run by GitHub Community GITAM Hyd.</p>
-        </div>
-        <div className="flex items-center gap-5">
-          <a href={CLUB_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 transition-colors hover:text-fg">
-            ghcgitamhyd.club <ArrowUpRight size={14} />
-          </a>
-          <Link href="/staff" className="transition-colors hover:text-fg">Staff sign in</Link>
-        </div>
-      </footer>
     </div>
   );
 }
@@ -71,40 +62,62 @@ export default function Home() {
 async function Content() {
   // Event details and rounds are editable live by the admin, so read them per request.
   await connection();
-  const { settings, rounds } = await loadPublicData();
-  const meta = [settings.eventDate, settings.venue].filter(Boolean).join(", ");
+  const data = await loadPublicData();
+  const { meta } = data;
 
   return (
-    <main>
-      {/* Hero */}
-      <section className="contrib-grid relative">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_60%_at_75%_40%,rgb(63_185_80/0.10),transparent_70%)]" />
-        <div className="relative mx-auto grid min-h-[calc(100dvh-4rem)] max-w-6xl items-center gap-12 px-4 py-14 sm:px-6 md:grid-cols-[1.1fr_1fr] md:py-20">
-          <div className="grid gap-6">
-            {meta ? <p className="rise text-sm font-medium text-accent" style={{ "--i": 0 } as React.CSSProperties}>{meta}</p> : null}
-            <h1 className="rise text-5xl font-semibold leading-[0.95] tracking-tighter sm:text-6xl lg:text-7xl" style={{ "--i": 1 } as React.CSSProperties}>
-              {settings.eventName}
-            </h1>
-            <p className="rise max-w-[42ch] text-lg leading-relaxed text-muted" style={{ "--i": 2 } as React.CSSProperties}>
-              {settings.tagline}
-            </p>
-            <div className="rise flex flex-wrap gap-3 pt-2" style={{ "--i": 3 } as React.CSSProperties}>
-              <Link href="/play" className={buttonClass("primary", "lg")}>
-                Sign in to play <ArrowRight size={18} weight="bold" />
-              </Link>
-              <a href="#how" className={buttonClass("secondary", "lg")}>How it works</a>
+    <>
+      <main>
+        {/* Hero */}
+        <section className="contrib-grid relative">
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_60%_at_75%_40%,rgb(63_185_80/0.10),transparent_70%)]" />
+          <div className="relative mx-auto grid min-h-[calc(100dvh-4rem)] max-w-6xl items-center gap-12 px-4 py-14 sm:px-6 md:grid-cols-[1.1fr_1fr] md:py-20">
+            <div className="grid gap-6">
+              {meta ? <p className="rise text-sm font-medium text-accent" style={{ "--i": 0 } as React.CSSProperties}>{meta}</p> : null}
+              <h1 className="rise text-5xl font-semibold leading-[0.95] tracking-tighter sm:text-6xl lg:text-7xl" style={{ "--i": 1 } as React.CSSProperties}>
+                {data.name}
+              </h1>
+              <p className="rise max-w-[42ch] text-lg leading-relaxed text-muted" style={{ "--i": 2 } as React.CSSProperties}>
+                {data.tagline}
+              </p>
+              <div className="rise flex flex-wrap gap-3 pt-2" style={{ "--i": 3 } as React.CSSProperties}>
+                <Link href="/play" className={buttonClass("primary", "lg")}>
+                  Sign in to play <ArrowRight size={18} weight="bold" />
+                </Link>
+                <a href="#how" className={buttonClass("secondary", "lg")}>How it works</a>
+              </div>
+            </div>
+            <div className="rise justify-self-center" style={{ "--i": 2 } as React.CSSProperties}>
+              <DemoBuzzer />
             </div>
           </div>
-          <div className="rise justify-self-center" style={{ "--i": 2 } as React.CSSProperties}>
-            <DemoBuzzer />
-          </div>
-        </div>
-      </section>
+        </section>
 
-      <HowItWorks />
-      <RoundsSection rounds={rounds} />
-      <Faq showLeaderboard={settings.showLeaderboardToTeams} />
-    </main>
+        <HowItWorks />
+        <RoundsSection rounds={data.rounds} />
+        <Faq showLeaderboard={data.showLeaderboard} />
+      </main>
+      <Footer org={data.org} />
+    </>
+  );
+}
+
+function Footer({ org }: { org: OrgSettings }) {
+  return (
+    <footer className="mx-auto mt-24 flex max-w-6xl flex-col gap-6 px-4 pb-12 pt-8 text-sm text-muted sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <div className="flex items-center gap-4">
+        <Logo size={28} withName={false} />
+        <p>Run by {org.orgName}.</p>
+      </div>
+      <div className="flex items-center gap-5">
+        {org.orgUrl ? (
+          <a href={org.orgUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 transition-colors hover:text-fg">
+            {org.orgUrl.replace(/^https?:\/\//, "").replace(/\/$/, "")} <ArrowUpRight size={14} />
+          </a>
+        ) : null}
+        <Link href="/staff" className="transition-colors hover:text-fg">Staff sign in</Link>
+      </div>
+    </footer>
   );
 }
 
@@ -180,7 +193,7 @@ function Points({ label, value }: { label: string; value: number }) {
 
 function Faq({ showLeaderboard }: { showLeaderboard: boolean }) {
   const items = [
-    { q: "How do we sign in?", a: "The organisers hand each team a username and password at the venue. Sign in on the Team sign in page, then press Join once the host opens the session." },
+    { q: "How do we sign in?", a: "The organisers hand each team a username and password at the venue. Sign in on the Team sign in page once the organisers open check-in, and your buzzer appears when the game goes live." },
     { q: "Can our team use more than one phone?", a: "Yes. Sign in on as many devices as you like. Whichever one buzzes first counts, and the team still gets only one buzz per question." },
     { q: "What decides who buzzed first?", a: "The server records the exact moment each buzz arrives. Stay on a steady connection, and keep the page open so the button is ready." },
     { q: "Our phone locked or the page reloaded. Did we lose our place?", a: "No. Open the page again and you're back where you were, with your score and the current question." },

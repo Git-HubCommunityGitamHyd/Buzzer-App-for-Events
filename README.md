@@ -1,20 +1,52 @@
 # Tech Trivia Buzzer
 
-Live buzzer, host screen, scorer and scoreboard for Tech Trivia by GitHub Community GITAM Hyd.
+Live buzzer, host screen, scorer and scoreboard for quiz events, built for Tech Trivia by GitHub Community GITAM Hyd.
 Next.js 16 on Vercel, Postgres on Neon.
+
+## How it's organised
+
+Everything belongs to an **event**: Tech Trivia at EPOCH 5 is one event, next year's is another.
+
+- **Teams** are added per event, with their members and a generated username and password. Next year you start a new event with new teams, and the old event stays as a record of who played and how they did.
+- **Rounds** are per event. Each has its own points for a correct answer, a wrong answer and a steal. New events start with the rounds from the rules slide, or copy rounds from an earlier event.
+- **Questions** are optional. Paste `question | answer` lines into a round, and the host and scorer see question N when the host is on question N. Teams never receive them. Leave rounds empty if you read questions from slides.
+
+An event moves through four states:
+
+| State | Teams can | Who moves it on |
+| --- | --- | --- |
+| Draft | Nothing yet. The admin sets up teams and rounds | Admin: **Open check-in** |
+| Check-in open | Sign in and wait in the lobby | Host or admin: **Go live** (admin can also go back to draft) |
+| Live | Buzz | Host or admin: **End event** |
+| Ended | See their final place, then nothing | Admin: **Resume** if it was ended by mistake |
+
+Only one event can be open or live at a time. The database enforces it.
 
 ## Screens
 
 | Path | Who | What |
 | --- | --- | --- |
-| `/` | Everyone | Event page: rounds and points (live from the database), how a question works, FAQ |
-| `/play` | Teams | Sign in, join the session, the big red buzzer, pick a buzzer sound, leaderboard |
-| `/staff` | Staff | Sign in, then choose host, scorer or admin |
-| `/host` | Host laptop (next to the PPT) | Who buzzed first (plays their sound), buzz queue, next / lock / reset / close, scoreboard |
-| `/scorer` | Scorer phone | Big Correct / Wrong buttons for whoever is answering, undo |
-| `/admin` | Admin | Teams and passwords, rounds and points, sessions, final scores, CSV export, event settings |
+| `/` | Everyone | Public page for the upcoming or running event: rounds and points, how a question works, FAQ |
+| `/play` | Teams | Sign in, the big red buzzer, buzzer sound, leaderboard |
+| `/staff` | Staff and admin | Sign in, then choose host, scorer or admin |
+| `/host` | Host laptop (next to the slides) | Who buzzed first (plays their sound), the prepared question and answer, buzz queue, round switcher, next / lock / reset / close |
+| `/scorer` | Scorer phone | The answer, then big Correct / Wrong buttons for whoever is answering, undo |
+| `/admin` | Admin | All events and organisation settings |
+| `/admin/events/[id]` | Admin | One event: status and live scores, teams and logins, rounds and questions, results and CSV export, settings |
 
 Host keyboard shortcuts: `N` next question, `L` lock or open buzzers, `R` reset buzzers.
+
+Who can do what, and how it's enforced, is in [docs/roles.md](docs/roles.md).
+
+## Running an event
+
+1. **Admin > New event.** Name it, and copy rounds from a past event or start with the default rounds.
+2. **Teams tab.** Paste the registered teams, one per line: `Team name | member, member`. Logins are generated. Copy them or download the CSV now, because passwords can't be shown again.
+3. **Rounds tab.** Adjust names and points. Optionally add each round's questions and answers.
+4. **Settings tab.** Date, venue and tagline for the public page, and whether teams see the full leaderboard.
+5. **Overview > Open check-in.** Teams sign in at `/play` and appear on the host lobby.
+6. **Host screen > Go live**, then **Next question** for each question.
+7. **End event** when you're done. Results stay under the event, with a per-round breakdown and the full scoring log.
 
 ## How a question works
 
@@ -24,21 +56,26 @@ Host keyboard shortcuts: `N` next question, `L` lock or open buzzers, `R` reset 
 4. After a wrong answer the next team in the queue answers as a **steal**, using the round's steal points (smaller reward, no penalty by default). Teams that haven't buzzed yet can still buzz.
 5. **Reset** clears all buzzes on the question and reopens it, optionally removing points already given on it.
 
-Default rounds come from the rules slide: Tech Basics and AI, Cloud & Dev at +5 / -3, Programming at +10 / -5. The PPT doesn't give a steal value, so steals default to +3 and +5 with no penalty. Change all of it in Admin > Rounds.
-
 ## Edge cases handled
 
 - **Double taps and two scorers.** Every Correct/Wrong names the exact buzz it scores, and the server locks the question row. A second tap gets "already scored" instead of double points.
 - **Late buzzes.** A buzz carries the question id the phone was showing, so one sent just before the host moved on can't land on the next question.
 - **Locked or closed buzzers.** Rejected with a message on the phone.
 - **One buzz per team per question**, even with several phones signed in to the same team.
-- **Everyone wrong.** The question closes by itself once every joined team has answered wrong.
-- **Undo** reverts the last call on the current question and reopens it if needed. Admins can also add manual adjustments (bonus or penalty) with a reason.
+- **Everyone wrong.** The question closes by itself once every team that has signed in has answered wrong.
+- **Undo** reverts the last call on the current question and reopens it if needed. Manual adjustments (bonus or penalty) show in the scoring log with an optional reason.
 - **Phones locking or dropping Wi-Fi.** The page reconnects when it becomes visible, falls back to polling while the live stream is down, and keeps the screen awake while playing.
 - **Changing a team's password** signs that team out on every device.
-- **Ended a session by mistake?** Resume it from Admin > Sessions.
+- **Logins from an old event** stop working once it ends, even if a username is reused next year.
+- **Ended an event by mistake?** Resume it from the event's Overview tab.
 - **Editing round points mid-game** affects only answers scored afterwards. Deleting a round keeps its points on the board.
-- Only one session can be open at a time, which the database enforces.
+
+## Architecture
+
+- **Database** (`db/migrations`): `events` own `teams`, `rounds` (with optional `prompts`) and `questions`. `buzzes` and `score_events` hang off those. Scores are always the sum of `score_events`, so undo and adjustments are just rows.
+- **Game engine** (`src/lib/game.ts`): every state change runs in a transaction that bumps `app_state.version`.
+- **Live updates** (`src/lib/hub.ts`, `/api/stream`): each server instance polls the version and pushes a fresh snapshot over Server-Sent Events when it changes. Streams close after 4 minutes and the browser reconnects, which keeps them inside Vercel's function time limit. If the stream drops, clients poll `/api/state`.
+- **Auth** (`src/lib/auth.ts`): signed cookies, no session table. See [docs/roles.md](docs/roles.md).
 
 ## Local setup
 
@@ -47,7 +84,7 @@ Needs Node 20+ and a Postgres database (local Postgres or a Neon branch).
 ```bash
 npm install
 cp .env.example .env.local   # then fill in the values
-npm run db:migrate           # creates tables and the default rounds
+npm run db:migrate
 npm run dev
 ```
 
@@ -58,14 +95,20 @@ npm run dev
 - `STAFF_PASSWORD`: optional. Opens host and scorer only, for volunteers.
 - `SESSION_SECRET`: random string that signs login cookies (`openssl rand -hex 32`).
 
+Migrations are plain SQL files in `db/migrations`, applied in order and tracked in `schema_migrations`. Add a new numbered file for schema changes; don't edit one that has already run.
+
 ## Deploying (Vercel + Neon)
 
 1. Create a Neon project and copy the **pooled** connection string (host contains `-pooler`).
 2. Import the GitHub repo in Vercel. Framework preset: Next.js.
 3. Add the four environment variables above in Vercel project settings.
-4. Deploy. The `vercel-build` script runs `db:migrate` before `next build`, so the schema is created or updated on every deploy (it's idempotent).
+4. Deploy. The `vercel-build` script runs `db:migrate` before `next build`, so new migrations apply on every deploy.
 
-Live updates use Server-Sent Events from `/api/stream`. Each stream closes after 4 minutes and the browser reconnects on its own, which keeps it inside Vercel's function time limit. Fluid compute (on by default) lets one function instance serve many streams.
+Fluid compute (on by default) lets one function instance serve many live streams.
+
+## Using it for another club
+
+Deploy your own copy with its own Neon database, then change the organisation name and website in Admin. Replace `public/club-logo.png` and the name in `Logo` (`src/components/ui.tsx`) for your branding.
 
 ## Checks
 
@@ -73,7 +116,7 @@ Live updates use Server-Sent Events from `/api/stream`. Each stream closes after
 npm run typecheck
 npm run lint
 npm run build
-npm test        # needs `npm run dev` running and no open session
+npm test        # needs `npm run dev` running and no open event
 ```
 
-`npm test` plays a full game through the API: buzz order under simultaneous buzzes, steals and penalties, double-tap protection, undo, reset, stale and locked buzzes, auto-close, password changes and role checks. It creates its own teams, round and session, removes them afterwards, and refuses to run while a real session is open.
+`npm test` plays a full event through the API: buzz order under simultaneous buzzes, steals and penalties, double-tap protection, undo, reset, stale and locked buzzes, auto-close, password changes, role checks, and team isolation between events. It creates its own events and deletes them afterwards, and refuses to run while a real event is open.

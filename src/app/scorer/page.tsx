@@ -20,15 +20,17 @@ function Scorer() {
   const { run, busy } = useAction(toast.show);
 
   const q = snapshot?.question;
-  const live = snapshot?.session?.status === "live";
+  const event = snapshot?.event;
+  const live = event?.status === "live";
+  const prompt = snapshot?.staff?.prompt;
 
   return (
     <div className="mx-auto flex min-h-dvh max-w-lg flex-col gap-5 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
       <header className="flex items-center gap-2 py-1">
         <Link href="/staff" aria-label="Back" className="grid size-10 place-items-center rounded-full text-muted hover:bg-white/5 hover:text-fg"><CaretLeft size={18} /></Link>
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm text-muted">{snapshot?.session?.round?.name ?? "Scorer"}</p>
-          <p className="font-semibold leading-tight">{q ? `Question ${q.number}` : snapshot?.session?.name ?? "No session"}</p>
+          <p className="truncate text-sm text-muted">{event?.round?.name ?? "Scorer"}</p>
+          <p className="font-semibold leading-tight">{q ? `Question ${q.number}` : event?.name ?? "No event open"}</p>
         </div>
         <ConnectionBadge connection={connection} />
       </header>
@@ -36,9 +38,15 @@ function Scorer() {
       {!snapshot ? (
         <div className="grid flex-1 place-items-center"><Spinner /></div>
       ) : !live ? (
-        <EmptyState title={snapshot.session ? "Waiting for the host to go live" : "No session is open"} body="This screen wakes up as soon as the first question starts." />
+        <EmptyState title={event ? "Waiting for the host to go live" : "No event is open"} body="This screen wakes up as soon as the first question starts." />
       ) : (
         <>
+          {q && prompt ? (
+            <section className="panel grid gap-2 p-4">
+              <p className="text-sm text-pretty text-muted">{prompt.text}</p>
+              {prompt.answer ? <p className="text-lg font-semibold text-accent">{prompt.answer}</p> : null}
+            </section>
+          ) : null}
           <section className="panel p-4">
             <ScoringPanel snapshot={snapshot} run={run} busy={busy} large onScored={(t) => toast.show(t, "info")} />
           </section>

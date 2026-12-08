@@ -13,7 +13,7 @@ const COOKIE = "tt_session";
 const SESSION_HOURS = 14;
 const KEY_LEN = 32;
 
-type TokenPayload = { role: Role; teamId?: string; /** ties the cookie to the current password */ pw?: string; exp: number };
+type TokenPayload = { role: Role; teamId?: string; /** ties the cookie to the current password */ pw: string; exp: number };
 
 function secret() {
   const s = process.env.SESSION_SECRET;
@@ -44,16 +44,22 @@ export async function verifyPassword(password: string, stored: string) {
   return safeEqual(candidate.toString("base64url"), hash);
 }
 
-/** Short fingerprint of a password hash; changing a team's password invalidates its cookies. */
-function passwordFingerprint(hash: string) {
-  return sign(hash).slice(0, 12);
+/**
+ * Short fingerprint of the password a cookie was issued for (a team's password hash, or the
+ * staff/admin password itself). Changing the password changes it, which signs out every device.
+ */
+function passwordFingerprint(secretValue: string) {
+  return sign(secretValue).slice(0, 12);
 }
+
+const STAFF_ENV = { admin: "ADMIN_PASSWORD", staff: "STAFF_PASSWORD" } as const;
+const staffPassword = (role: "admin" | "staff") => process.env[STAFF_ENV[role]] ?? "";
 
 export async function setSessionCookie(role: Role, team?: { id: string; passwordHash: string }) {
   const payload: TokenPayload = {
     role,
     teamId: team?.id,
-    pw: team ? passwordFingerprint(team.passwordHash) : undefined,
+    pw: passwordFingerprint(role === "team" ? (team?.passwordHash ?? "") : staffPassword(role)),
     exp: Date.now() + SESSION_HOURS * 3600_000,
   };
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -81,7 +87,16 @@ export function roleForStaffPassword(password: string): Role | null {
 
 /** Reads and verifies the login cookie. Team cookies are checked against the database. */
 export async function getMe(): Promise<Me | null> {
+  return readSession((await cookies()).get(COOKIE)?.value);
+}
+
+/** Captures the request cookie so a stream can revalidate it during keepalive. */
+export async function getSessionReader() {
   const raw = (await cookies()).get(COOKIE)?.value;
+  return () => readSession(raw);
+}
+
+async function readSession(raw: string | undefined): Promise<Me | null> {
   if (!raw) return null;
   const [body, sig] = raw.split(".");
   if (!body || !sig || !safeEqual(sign(body), sig)) return null;
@@ -93,15 +108,18 @@ export async function getMe(): Promise<Me | null> {
     return null;
   }
   if (payload.exp < Date.now()) return null;
-  if (payload.role !== "team") return { role: payload.role };
+  if (payload.role !== "team") {
+    const current = staffPassword(payload.role);
+    return current && payload.pw === passwordFingerprint(current) ? { role: payload.role } : null;
+  }
 
-  const { rows } = await db().query<{ name: string; password_hash: string }>(
-    "select name, password_hash from teams where id = $1",
+  const { rows } = await db().query<{ name: string; password_hash: string; event_id: string }>(
+    "select name, password_hash, event_id from teams where id = $1",
     [payload.teamId],
   );
   const team = rows[0];
   if (!team || payload.pw !== passwordFingerprint(team.password_hash)) return null;
-  return { role: "team", teamId: payload.teamId, teamName: team.name };
+  return { role: "team", teamId: payload.teamId, teamName: team.name, eventId: team.event_id };
 }
 
 const ROLE_RANK: Record<Role, number> = { team: 0, staff: 1, admin: 2 };

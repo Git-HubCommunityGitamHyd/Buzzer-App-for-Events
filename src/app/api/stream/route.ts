@@ -1,4 +1,4 @@
-import { getMe } from "@/lib/auth";
+import { getSessionReader } from "@/lib/auth";
 import { heartbeat } from "@/lib/game";
 import { subscribe } from "@/lib/hub";
 
@@ -9,7 +9,8 @@ const STREAM_MS = 240_000;
 const KEEPALIVE_MS = 10_000;
 
 export async function GET(req: Request) {
-  const me = await getMe();
+  const readSession = await getSessionReader();
+  const me = await readSession();
   if (!me) return new Response("Unauthorized", { status: 401 });
 
   const encoder = new TextEncoder();
@@ -22,12 +23,24 @@ export async function GET(req: Request) {
         if (!closed) controller.enqueue(encoder.encode(text));
       };
       send("retry: 1000\n\n");
-      if (me.teamId) void heartbeat(me.teamId);
+      if (me.teamId) void heartbeat(me.teamId).catch(() => {});
 
-      const unsubscribe = subscribe((json) => send(`data: ${json}\n\n`));
-      const keepalive = setInterval(() => {
-        send(": ping\n\n");
-        if (me.teamId) void heartbeat(me.teamId).catch(() => {});
+      const view = me.role === "team" ? { eventId: me.eventId, teamId: me.teamId } : "staff";
+      const unsubscribe = subscribe(view, (json) => send(`data: ${json}\n\n`));
+      let checkingSession = false;
+      const keepalive = setInterval(async () => {
+        if (checkingSession || closed) return;
+        checkingSession = true;
+        try {
+          if (!(await readSession())) return cleanup();
+          if (closed) return;
+          send(": ping\n\n");
+          if (me.teamId) await heartbeat(me.teamId);
+        } catch {
+          cleanup();
+        } finally {
+          checkingSession = false;
+        }
       }, KEEPALIVE_MS);
       const end = setTimeout(() => cleanup(), STREAM_MS);
 
@@ -40,6 +53,7 @@ export async function GET(req: Request) {
         try { controller.close(); } catch {}
       };
       req.signal.addEventListener("abort", () => cleanup());
+      if (req.signal.aborted) cleanup();
     },
     cancel() {
       cleanup();

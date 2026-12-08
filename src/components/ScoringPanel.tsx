@@ -17,7 +17,7 @@ export function answeringInfo(s: GameSnapshot) {
   const buzz = q.buzzes[idx];
   const team = s.teams.find((t) => t.id === buzz.teamId);
   const steal = q.buzzes.slice(0, idx).some((b) => b.result === "wrong");
-  const r = s.session?.round;
+  const r = s.event?.round;
   return {
     buzz, team, steal,
     correct: r ? (steal ? r.stealPoints : r.correctPoints) : 0,
@@ -49,7 +49,8 @@ export function ScoringPanel({
   };
 
   const undo = async () => {
-    const ok = await run("undo", { action: "undo" });
+    if (!q) return;
+    const ok = await run("undo", { action: "undo", questionId: q.id });
     if (ok) onScored?.("Last call undone");
   };
 

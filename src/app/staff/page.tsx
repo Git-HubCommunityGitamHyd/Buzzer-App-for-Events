@@ -8,7 +8,7 @@ import { Button, Logo } from "@/components/ui";
 const SCREENS = [
   { href: "/host", icon: Presentation, title: "Host screen", body: "For the laptop running the slides. Shows who buzzed first and controls each question.", role: "staff" },
   { href: "/scorer", icon: ListChecks, title: "Scorer", body: "For the phone of whoever judges answers. Two big buttons: correct and wrong.", role: "staff" },
-  { href: "/admin", icon: Gauge, title: "Admin dashboard", body: "Teams, passwords, rounds, points, sessions and final scores.", role: "admin" },
+  { href: "/admin", icon: Gauge, title: "Admin dashboard", body: "Events, their teams and logins, rounds and questions, and final results.", role: "admin" },
 ] as const;
 
 export default function StaffPage() {

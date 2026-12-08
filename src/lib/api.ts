@@ -1,6 +1,7 @@
 // Shared wrapper for JSON route handlers: parses the body with zod, maps HttpError to a
 // status code, and nudges live streams after any successful write.
 import "server-only";
+import { unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 import { HttpError } from "./db";
 import { poke } from "./hub";
@@ -23,6 +24,8 @@ export async function handle(fn: () => Promise<unknown>, { write = true } = {}) 
     if (write) poke();
     return Response.json(data ?? { ok: true });
   } catch (err) {
+    // Let Next's own control-flow errors (dynamic rendering bail-outs, redirects) through.
+    unstable_rethrow(err);
     if (err instanceof HttpError) return Response.json({ error: err.message }, { status: err.status });
     console.error(err);
     return Response.json({ error: "Something went wrong on the server." }, { status: 500 });

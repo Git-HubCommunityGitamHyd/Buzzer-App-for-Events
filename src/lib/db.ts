@@ -22,12 +22,12 @@ export function db(): Pool {
 }
 
 /** Run `fn` in a transaction; every write bumps app_state.version so live screens refresh. */
-export async function tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+export async function tx<T>(fn: (c: PoolClient) => Promise<T>, { shouldBump = () => true }: { shouldBump?: (result: T) => boolean } = {}): Promise<T> {
   const client = await db().connect();
   try {
     await client.query("begin");
     const result = await fn(client);
-    await client.query("update app_state set version = version + 1 where id = 1");
+    if (shouldBump(result)) await client.query("update app_state set version = version + 1 where id = 1");
     await client.query("commit");
     return result;
   } catch (err) {
@@ -45,5 +45,7 @@ export class HttpError extends Error {
   }
 }
 
-/** Postgres unique-violation code. */
-export const UNIQUE_VIOLATION = "23505";
+/** True for a Postgres unique-constraint violation (code 23505). */
+export function isUniqueViolation(err: unknown) {
+  return (err as { code?: string } | null)?.code === "23505";
+}

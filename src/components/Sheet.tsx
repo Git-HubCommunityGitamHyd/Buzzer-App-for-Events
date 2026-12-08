@@ -10,8 +10,15 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
+    if (open && !d.open) {
+      d.showModal();
+      // showModal focuses the close button; start in the first field instead so typing works.
+      d.querySelector<HTMLElement>("input, textarea, select")?.focus();
+    }
     if (!open && d.open) d.close();
+    // Next keeps a page mounted but hidden after navigating away. An open modal there would
+    // still block the new page, so close it whenever this effect is torn down.
+    return () => d.close();
   }, [open]);
 
   return (

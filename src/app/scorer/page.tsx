@@ -1,0 +1,60 @@
+"use client";
+// Scorer phone: who's answering, and big Correct / Wrong buttons.
+import Link from "next/link";
+import { CaretLeft } from "@phosphor-icons/react";
+import { BuzzQueue } from "@/components/BuzzQueue";
+import { Leaderboard } from "@/components/Leaderboard";
+import { ScoringPanel } from "@/components/ScoringPanel";
+import { StaffGate } from "@/components/StaffGate";
+import { ConnectionBadge, EmptyState, Spinner, useToast } from "@/components/ui";
+import { useAction } from "@/hooks/useAction";
+import { useGame } from "@/hooks/useGame";
+
+export default function ScorerPage() {
+  return <StaffGate>{() => <Scorer />}</StaffGate>;
+}
+
+function Scorer() {
+  const { snapshot, connection } = useGame();
+  const toast = useToast();
+  const { run, busy } = useAction(toast.show);
+
+  const q = snapshot?.question;
+  const live = snapshot?.session?.status === "live";
+
+  return (
+    <div className="mx-auto flex min-h-dvh max-w-lg flex-col gap-5 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <header className="flex items-center gap-2 py-1">
+        <Link href="/staff" aria-label="Back" className="grid size-10 place-items-center rounded-full text-muted hover:bg-white/5 hover:text-fg"><CaretLeft size={18} /></Link>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm text-muted">{snapshot?.session?.round?.name ?? "Scorer"}</p>
+          <p className="font-semibold leading-tight">{q ? `Question ${q.number}` : snapshot?.session?.name ?? "No session"}</p>
+        </div>
+        <ConnectionBadge connection={connection} />
+      </header>
+
+      {!snapshot ? (
+        <div className="grid flex-1 place-items-center"><Spinner /></div>
+      ) : !live ? (
+        <EmptyState title={snapshot.session ? "Waiting for the host to go live" : "No session is open"} body="This screen wakes up as soon as the first question starts." />
+      ) : (
+        <>
+          <section className="panel p-4">
+            <ScoringPanel snapshot={snapshot} run={run} busy={busy} large onScored={(t) => toast.show(t, "info")} />
+          </section>
+          {q?.buzzes.length ? (
+            <section className="grid gap-2">
+              <h2 className="px-1 text-sm font-medium text-muted">Buzz order</h2>
+              <BuzzQueue snapshot={snapshot} />
+            </section>
+          ) : null}
+          <section className="grid gap-2">
+            <h2 className="px-1 text-sm font-medium text-muted">Scores</h2>
+            <Leaderboard teams={snapshot.teams} dense />
+          </section>
+        </>
+      )}
+      {toast.node}
+    </div>
+  );
+}

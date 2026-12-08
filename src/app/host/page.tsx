@@ -10,13 +10,14 @@ import {
 } from "@phosphor-icons/react";
 import { BuzzQueue } from "@/components/BuzzQueue";
 import { Leaderboard } from "@/components/Leaderboard";
+import { PromptOptions } from "@/components/PromptOptions";
 import { answeringInfo, ScoringPanel } from "@/components/ScoringPanel";
 import { StaffGate } from "@/components/StaffGate";
 import { Button, buttonClass, ConnectionBadge, EmptyState, Spinner, TeamSwatch, useConfirm, useToast } from "@/components/ui";
 import { useAction } from "@/hooks/useAction";
 import { useGame } from "@/hooks/useGame";
 import { playBuzzer, unlockAudio } from "@/lib/sounds";
-import type { GameSnapshot, Me } from "@/lib/types";
+import type { GameSnapshot, Me, PreparedQuestion } from "@/lib/types";
 
 const SOUND_KEY = "tt-host-sound";
 const AUTO_OPEN_KEY = "tt-host-auto-open";
@@ -221,18 +222,20 @@ function NoEvent({ isAdmin }: { isAdmin: boolean }) {
 }
 
 /** The prepared question for this number, with the answer hidden until the host wants it. */
-function PromptCard({ number, prompt }: { number: number; prompt: { text: string; answer: string } }) {
+function PromptCard({ number, prompt }: { number: number; prompt: PreparedQuestion }) {
   const [showAnswer, setShowAnswer] = useState(false);
+  const choice = prompt.options.length > 0;
   return (
-    <section className="panel grid gap-3 p-5">
-      <p className="text-sm font-medium text-muted">Question {number}</p>
+    <section className="panel grid gap-4 p-5">
+      <p className="text-sm font-medium text-muted">Question {number}{choice ? " · Multiple choice" : ""}</p>
       <p className="text-xl leading-snug text-pretty">{prompt.text}</p>
+      {choice ? <PromptOptions prompt={prompt} reveal={showAnswer} large /> : null}
       {prompt.answer ? (
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="ghost" size="sm" onClick={() => setShowAnswer((v) => !v)} aria-pressed={showAnswer}>
             {showAnswer ? <EyeSlash size={16} /> : <Eye size={16} />} {showAnswer ? "Hide answer" : "Show answer"}
           </Button>
-          {showAnswer ? <p className="font-medium text-accent">{prompt.answer}</p> : null}
+          {showAnswer && !choice ? <p className="font-medium text-accent">{prompt.answer}</p> : null}
         </div>
       ) : null}
     </section>

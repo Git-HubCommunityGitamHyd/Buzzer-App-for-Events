@@ -4,7 +4,11 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "@phosphor-icons/react";
 
-export function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: ReactNode }) {
+const WIDTHS = { md: "sm:w-[min(92vw,460px)]", lg: "sm:w-[min(94vw,760px)]" } as const;
+
+export function Sheet({
+  open, onClose, title, size = "md", children,
+}: { open: boolean; onClose: () => void; title: string; size?: keyof typeof WIDTHS; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -26,7 +30,7 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
       ref={ref}
       onCancel={(e) => { e.preventDefault(); onClose(); }}
       onClick={(e) => { if (e.target === ref.current) onClose(); }}
-      className="mb-0 mt-auto w-full max-w-none rounded-t-[24px] bg-surface p-0 text-fg shadow-[0_0_0_1px_rgb(255_255_255/0.08)] backdrop:bg-black/60 backdrop:backdrop-blur-sm sm:m-auto sm:w-[min(92vw,460px)] sm:rounded-[24px]"
+      className={`mb-0 mt-auto w-full max-w-none rounded-t-[24px] bg-surface p-0 text-fg shadow-[0_0_0_1px_rgb(255_255_255/0.08)] backdrop:bg-black/60 backdrop:backdrop-blur-sm sm:m-auto ${WIDTHS[size]} sm:rounded-[24px]`}
     >
       <div className="grid max-h-[85dvh] gap-4 overflow-y-auto p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
         <div className="flex items-center justify-between">

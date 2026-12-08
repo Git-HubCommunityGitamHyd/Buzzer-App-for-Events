@@ -18,7 +18,10 @@ export async function PUT(req: Request, ctx: RouteContext<"/api/admin/rounds/[id
       if (!r.rowCount) throw new HttpError(404, "Round not found.");
       await c.query("delete from prompts where round_id = $1", [id]);
       for (const [i, p] of prompts.entries()) {
-        await c.query("insert into prompts (round_id, position, text, answer) values ($1, $2, $3, $4)", [id, i, p.text, p.answer]);
+        await c.query(
+          "insert into prompts (round_id, position, text, answer, options) values ($1, $2, $3, $4, $5)",
+          [id, i, p.text, p.answer, p.options],
+        );
       }
     });
   });

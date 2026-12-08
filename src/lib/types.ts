@@ -66,11 +66,21 @@ export type GameSnapshot = {
   /** Staff-only extras. */
   staff: {
     /** The prepared question for the current number in this round, if the admin added one. */
-    prompt: { text: string; answer: string } | null;
+    prompt: PreparedQuestion | null;
     /** How many prepared questions the current round has. */
     promptCount: number;
   } | null;
 };
+
+/**
+ * A question the admin wrote ahead of time. With `options` it's multiple choice and
+ * `answer` is the correct option's text; without, `answer` is the expected answer.
+ */
+export type PreparedQuestion = { text: string; answer: string; options: string[] };
+
+/** Limits for multiple-choice questions. */
+export const MIN_OPTIONS = 2;
+export const MAX_OPTIONS = 6;
 
 export type Me = { role: Role; teamId?: string; teamName?: string; eventId?: string };
 

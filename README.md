@@ -9,7 +9,7 @@ Everything belongs to an **event**: Tech Trivia at EPOCH 5 is one event, next ye
 
 - **Teams** are added per event, with their members and a generated username and password. Next year you start a new event with new teams, and the old event stays as a record of who played and how they did.
 - **Rounds** are per event. Each has its own points for a correct answer, a wrong answer and a steal. New events start with the rounds from the rules slide, or copy rounds from an earlier event.
-- **Questions** are optional. Paste `question | answer` lines into a round, and the host and scorer see question N when the host is on question N. Teams never receive them. Leave rounds empty if you read questions from slides.
+- **Questions** are optional. Add them per round as open-answer or multiple-choice (2 to 6 options, one marked correct), reorder them, or paste many at once as `question | answer` lines. The host and scorer see question N when the host is on question N, with the answer; teams never receive them. Leave rounds empty if you read questions from slides.
 
 An event moves through four states:
 
@@ -42,7 +42,7 @@ Who can do what, and how it's enforced, is in [docs/roles.md](docs/roles.md).
 
 1. **Admin > New event.** Name it, and copy rounds from a past event or start with the default rounds.
 2. **Teams tab.** Paste the registered teams, one per line: `Team name | member, member`. Logins are generated. Copy them or download the CSV now, because passwords can't be shown again.
-3. **Rounds tab.** Adjust names and points. Optionally add each round's questions and answers.
+3. **Rounds tab.** Adjust names and points. Optionally open a round's questions to add open-answer or multiple-choice questions.
 4. **Settings tab.** Date, venue and tagline for the public page, and whether teams see the full leaderboard.
 5. **Overview > Open check-in.** Teams sign in at `/play` and appear on the host lobby.
 6. **Host screen > Go live**, then **Next question** for each question.

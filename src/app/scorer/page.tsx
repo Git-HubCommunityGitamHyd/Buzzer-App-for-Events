@@ -4,6 +4,7 @@ import Link from "next/link";
 import { CaretLeft } from "@phosphor-icons/react";
 import { BuzzQueue } from "@/components/BuzzQueue";
 import { Leaderboard } from "@/components/Leaderboard";
+import { PromptOptions } from "@/components/PromptOptions";
 import { ScoringPanel } from "@/components/ScoringPanel";
 import { StaffGate } from "@/components/StaffGate";
 import { ConnectionBadge, EmptyState, Spinner, useToast } from "@/components/ui";
@@ -44,7 +45,11 @@ function Scorer() {
           {q && prompt ? (
             <section className="panel grid gap-2 p-4">
               <p className="text-sm text-pretty text-muted">{prompt.text}</p>
-              {prompt.answer ? <p className="text-lg font-semibold text-accent">{prompt.answer}</p> : null}
+              {prompt.options.length ? (
+                <PromptOptions prompt={prompt} reveal />
+              ) : prompt.answer ? (
+                <p className="text-lg font-semibold text-accent">{prompt.answer}</p>
+              ) : null}
             </section>
           ) : null}
           <section className="panel p-4">

@@ -1,14 +1,15 @@
 "use client";
 // Rounds of one event: name, points for each outcome, order, and an optional list of
 // prepared questions (shown to the host and scorer, never to teams).
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, ListNumbers, Plus, Trash } from "@phosphor-icons/react";
 import { Sheet } from "@/components/Sheet";
 import { Button, EmptyState, Field, Input, Spinner } from "@/components/ui";
 import { api } from "@/lib/client";
 import type { EventRound } from "@/lib/events";
 import type { EventTabProps } from "./context";
-import { errorText, IconButton, Section, Textarea, useApiData } from "./shared";
+import { QuestionsEditor } from "./QuestionsEditor";
+import { errorText, IconButton, Section, useApiData } from "./shared";
 
 const POINT_FIELDS = [
   { key: "correctPoints", label: "Correct" },
@@ -18,26 +19,24 @@ const POINT_FIELDS = [
 ] as const;
 type PointKey = (typeof POINT_FIELDS)[number]["key"];
 
-/** "Question | answer" per line; a tab works as the separator too (spreadsheet paste). */
-function parsePrompts(text: string) {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const separator = line.search(/\t|(?<!\|)\|(?!\|)/);
-      return separator < 0
-        ? { text: line, answer: "" }
-        : { text: line.slice(0, separator).trim(), answer: line.slice(separator + 1).trim() };
-    });
-}
-const formatPrompts = (prompts: EventRound["prompts"]) =>
-  prompts.map((p) => (p.answer ? `${p.text} | ${p.answer}` : p.text)).join("\n");
-
 export function RoundsTab({ event, live, version, toast, confirm }: EventTabProps) {
   const { data, reload } = useApiData<{ rounds: EventRound[] }>(`/api/admin/events/${event.id}/rounds`, toast, version);
   const [questionsFor, setQuestionsFor] = useState<EventRound | null>(null);
+  const questionsDirty = useRef(false);
   const rounds = data?.rounds;
+
+  const closeQuestions = async () => {
+    if (questionsDirty.current) {
+      const ok = await confirm({
+        title: "Discard unsaved questions?",
+        body: "Your changes to this round's questions haven't been saved.",
+        actions: [{ id: "discard", label: "Discard", variant: "danger" }],
+      });
+      if (!ok) return;
+    }
+    questionsDirty.current = false;
+    setQuestionsFor(null);
+  };
 
   const call = async (path: string, body: object | undefined, method: string, fallback: string) => {
     try {
@@ -91,11 +90,13 @@ export function RoundsTab({ event, live, version, toast, confirm }: EventTabProp
         </ul>
       )}
 
-      <Sheet open={!!questionsFor} onClose={() => setQuestionsFor(null)} title={questionsFor ? `${questionsFor.name} questions` : "Questions"}>
+      <Sheet size="lg" open={!!questionsFor} onClose={closeQuestions} title={questionsFor ? `${questionsFor.name} questions` : "Questions"}>
         {questionsFor ? (
-          <PromptsForm
+          <QuestionsEditor
             key={questionsFor.id}
-            round={questionsFor}
+            roundId={questionsFor.id}
+            initial={questionsFor.prompts}
+            onDirtyChange={(dirty) => { questionsDirty.current = dirty; }}
             onSaved={() => { setQuestionsFor(null); reload(); toast("Questions saved", "info"); }}
           />
         ) : null}
@@ -151,43 +152,5 @@ function RoundEditor({
         <IconButton tone="danger" disabled={!canDelete} onClick={onDelete} aria-label={`Delete ${round.name}`}><Trash size={18} /></IconButton>
       </div>
     </li>
-  );
-}
-
-function PromptsForm({ round, onSaved }: { round: EventRound; onSaved: () => void }) {
-  const [text, setText] = useState(() => formatPrompts(round.prompts));
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const parsed = parsePrompts(text);
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      await api(`/api/admin/rounds/${round.id}/prompts`, { prompts: parsed }, "PUT");
-      onSaved();
-    } catch (err) {
-      setError(errorText(err, "Couldn't save the questions."));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <form onSubmit={submit} className="grid gap-4">
-      <p className="text-sm text-muted">
-        Optional. Question 1 of the round shows the first line on the host screen, question 2 the second, and so on. The answer after the | is
-        shown to the host and scorer only. Leave this empty if you read questions from slides.
-      </p>
-      <Field label={`One question per line${parsed.length ? ` (${parsed.length})` : ""}`}>
-        <Textarea
-          value={text} onChange={(e) => setText(e.target.value)} rows={12} spellCheck={false} className="font-mono text-sm"
-          placeholder={"What does HTTP stand for? | HyperText Transfer Protocol\nWhich company created TypeScript? | Microsoft"}
-        />
-      </Field>
-      {error ? <p className="text-sm text-danger">{error}</p> : null}
-      <Button type="submit" size="lg" busy={busy}>Save questions</Button>
-    </form>
   );
 }

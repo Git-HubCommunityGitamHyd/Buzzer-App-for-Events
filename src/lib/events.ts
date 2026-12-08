@@ -3,7 +3,7 @@
 import "server-only";
 import { db, HttpError, tx } from "./db";
 import { toRound, type RoundRow } from "./game";
-import type { EventStatus } from "./types";
+import type { EventStatus, PreparedQuestion } from "./types";
 
 export type EventSummary = {
   id: string; name: string; status: EventStatus; eventDate: string; venue: string; createdAt: string;
@@ -65,7 +65,7 @@ export async function createEvent(input: { name: string; copyRoundsFrom?: string
           [id, r.id],
         );
         await c.query(
-          "insert into prompts (round_id, position, text, answer) select $1, position, text, answer from prompts where round_id = $2",
+          "insert into prompts (round_id, position, text, answer, options) select $1, position, text, answer, options from prompts where round_id = $2",
           [copy.rows[0].id, r.id],
         );
       }
@@ -101,8 +101,8 @@ export async function listTeams(eventId: string): Promise<EventTeam[]> {
 }
 
 export async function listRounds(eventId: string) {
-  const { rows } = await db().query<RoundRow & { prompts: { text: string; answer: string }[] }>(
-    `select r.*, coalesce((select json_agg(json_build_object('text', p.text, 'answer', p.answer) order by p.position)
+  const { rows } = await db().query<RoundRow & { prompts: PreparedQuestion[] }>(
+    `select r.*, coalesce((select json_agg(json_build_object('text', p.text, 'answer', p.answer, 'options', p.options) order by p.position)
                             from prompts p where p.round_id = r.id), '[]') as prompts
        from rounds r where r.event_id = $1 order by r.position, r.created_at`,
     [eventId],

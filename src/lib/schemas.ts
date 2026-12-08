@@ -2,6 +2,7 @@
 import "server-only";
 import { z } from "zod";
 import { HttpError, isUniqueViolation } from "./db";
+import { MAX_OPTIONS, MIN_OPTIONS } from "./types";
 
 export const TeamFields = {
   name: z.string().trim().min(1, "Team name is required.").max(40),
@@ -28,10 +29,15 @@ export const EventFields = {
   showLeaderboard: z.boolean(),
 };
 
-export const PromptFields = z.object({
-  text: z.string().trim().min(1, "Question text can't be empty.").max(2000),
-  answer: z.string().trim().max(500).default(""),
-});
+export const PromptFields = z
+  .object({
+    text: z.string().trim().min(1, "Question text can't be empty.").max(2000),
+    answer: z.string().trim().max(500).default(""),
+    options: z.array(z.string().trim().min(1, "Options can't be empty.").max(200)).max(MAX_OPTIONS).default([]),
+  })
+  .refine((p) => p.options.length === 0 || p.options.length >= MIN_OPTIONS, `Multiple choice needs at least ${MIN_OPTIONS} options.`)
+  .refine((p) => new Set(p.options.map((o) => o.toLowerCase())).size === p.options.length, "Options must be different from each other.")
+  .refine((p) => p.options.length === 0 || p.options.includes(p.answer), "Mark which option is correct.");
 
 /** Maps a unique violation on teams to a readable message. */
 export function rethrowTeamConflict(err: unknown): never {

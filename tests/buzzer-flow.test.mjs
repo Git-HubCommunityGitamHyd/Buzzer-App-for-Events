@@ -10,7 +10,11 @@ const STAFF = process.env.STAFF_PASSWORD;
 const tag = `t${Date.now().toString(36)}`;
 const PASSWORD = "pass1234";
 const POINTS = { correctPoints: 10, wrongPoints: -5, stealPoints: 4, stealWrongPoints: -1 };
-const PROMPT = { text: `${tag}: what does HTTP stand for?`, answer: `${tag}-secret-answer` };
+const PROMPT = {
+  text: `${tag}: what does HTTP stand for?`,
+  answer: `${tag}-secret-answer`,
+  options: ["Hyper Tool Protocol", `${tag}-secret-answer`, "High Transfer Port"],
+};
 
 /** Tiny client that keeps the login cookie like a browser would. */
 function client() {
@@ -74,6 +78,17 @@ after(async () => {
 });
 
 describe("event setup", () => {
+  it("validates multiple-choice questions", async () => {
+    const { rounds } = (await admin(`/api/admin/events/${eventId}/rounds`)).data;
+    const put = (prompts) => admin(`/api/admin/rounds/${rounds[1].id}/prompts`, { prompts }, "PUT");
+    assert.equal((await put([{ text: "Q", answer: "C", options: ["A", "B"] }])).status, 400, "answer must be an option");
+    assert.equal((await put([{ text: "Q", answer: "A", options: ["A"] }])).status, 400, "needs two options");
+    assert.equal((await put([{ text: "Q", answer: "A", options: ["A", "a"] }])).status, 400, "options must differ");
+    assert.equal((await put([{ text: "Q", answer: "B", options: ["A", "B"] }, { text: "Open one", answer: "" }])).status, 200);
+    const saved = (await admin(`/api/admin/events/${eventId}/rounds`)).data.rounds[1].prompts;
+    assert.deepEqual(saved, [{ text: "Q", answer: "B", options: ["A", "B"] }, { text: "Open one", answer: "", options: [] }]);
+  });
+
   it("generates logins for teams added without one", async () => {
     const draft = (await admin("/api/admin/events", { name: `${tag} later` })).data.id;
     laterEventId = draft;
@@ -302,7 +317,7 @@ describe("access control", () => {
   it("keeps the previous round's question closed when switching rounds", async () => {
     assert.equal((await admin(statusPath(eventId), { to: "resume" })).status, 200);
     const { question, rounds } = await state();
-    const prompt = { text: "What does || do?", answer: "Logical OR" };
+    const prompt = { text: "What does || do?", answer: "Logical OR", options: [] };
     assert.equal((await admin(`/api/admin/rounds/${rounds[1].id}/prompts`, { prompts: [prompt] }, "PUT")).status, 200);
     assert.equal((await game({ action: "round", roundId: rounds[1].id })).status, 200);
     assert.equal((await state()).question, null);

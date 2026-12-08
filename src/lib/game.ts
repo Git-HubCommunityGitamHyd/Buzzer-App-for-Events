@@ -4,7 +4,7 @@
 import "server-only";
 import type { PoolClient } from "pg";
 import { db, HttpError, isUniqueViolation, tx } from "./db";
-import type { Buzz, GameSnapshot, QuestionStatus, Round } from "./types";
+import type { Buzz, GameSnapshot, PreparedQuestion, QuestionStatus, Round } from "./types";
 
 /** A team counts as online if one of its devices checked in within this window. */
 export const ONLINE_WINDOW_SECONDS = 25;
@@ -116,13 +116,13 @@ export async function buildSnapshot(): Promise<{ team: GameSnapshot; staff: Game
 
   // Match the prepared prompt to the question currently displayed.
   const roundId = e.current_round_id as string | null;
-  let prompt: { text: string; answer: string } | null = null;
+  let prompt: PreparedQuestion | null = null;
   let promptCount = 0;
   if (roundId) {
     const number = q?.number;
     const { rows } = await pool.query(
       `select (select count(*) from prompts where round_id = $1)::int as n,
-              (select json_build_object('text', text, 'answer', answer) from prompts
+              (select json_build_object('text', text, 'answer', answer, 'options', options) from prompts
                 where round_id = $1 order by position offset $2 limit 1) as prompt`,
       [roundId, Math.max(0, (number ?? 1) - 1)],
     );

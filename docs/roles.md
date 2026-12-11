@@ -43,7 +43,7 @@ Every API route checks the role on the server with `requireRole()` in `src/lib/a
 | `POST /api/auth/staff`, `POST /api/auth/team` | Anyone (password checked) |
 | `GET /api/auth/me`, `POST /api/auth/logout` | Anyone |
 | `GET /api/state`, `GET /api/stream` | Signed in. Teams get the team view, staff and admin get the staff view |
-| `POST /api/team` (buzz, sound) | Team |
+| `POST /api/team` (buzz, sound), `GET /api/team` (own final standing) | Team |
 | `POST /api/game` (host and scorer actions) | Staff, admin |
 | `GET /api/images/[id]` (question pictures) | Staff, admin |
 | `GET /api/admin/events/[id]`, `GET /api/admin/events/[id]/results` | Staff, admin |
@@ -57,7 +57,7 @@ Uploaded pictures are checked by their first bytes and must be PNG, JPEG, WebP o
 
 ### Teams are scoped to one event
 
-A team belongs to exactly one event. Its login only works while that event is open for check-in or live. Once the event ends, the team can't sign in, buzz or read anything. Usernames only need to be unique within an event, so next year's event can reuse them without clashing with the old ones.
+A team belongs to exactly one event. Its login only works while that event is open for check-in or live. Once the event ends, existing sessions can read their own final standing. New team sign-ins and game actions require an active event. Usernames only need to be unique within an event, so next year's event can reuse them without clashing with the old ones.
 
 ## Sessions and signing out
 

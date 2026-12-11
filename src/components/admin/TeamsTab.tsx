@@ -7,16 +7,15 @@ import { Sheet } from "@/components/Sheet";
 import { Button, EmptyState, Field, Input, Spinner, TeamSwatch } from "@/components/ui";
 import { api } from "@/lib/client";
 import type { EventTeam } from "@/lib/events";
-import { TEAM_COLORS } from "@/lib/types";
+import { GENERATED_PASSWORD_BYTES, TEAM_COLORS } from "@/lib/types";
 import type { EventTabProps } from "./context";
 import { downloadCsv, errorText, fileSafe, IconButton, Section, Textarea, useApiData } from "./shared";
 
 type Credential = { name: string; username: string; password: string };
 
-const WORDS = ["byte", "pixel", "stack", "cloud", "kernel", "octo", "commit", "merge", "lambda", "token", "vector", "socket"];
 function randomPassword() {
-  const pick = () => WORDS[Math.floor(Math.random() * WORDS.length)];
-  return `${pick()}-${pick()}-${Math.floor(10 + Math.random() * 90)}`;
+  const bytes = crypto.getRandomValues(new Uint8Array(GENERATED_PASSWORD_BYTES));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 /** "Team | member, member" per line. Members are optional. */

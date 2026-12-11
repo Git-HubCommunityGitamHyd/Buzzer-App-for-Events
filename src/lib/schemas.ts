@@ -46,6 +46,10 @@ export const PromptFields = z
   .refine((p) => new Set(p.options.map((o) => o.toLowerCase())).size === p.options.length, "Options must be different from each other.")
   .refine((p) => p.options.length === 0 || p.options.includes(p.answer), "Mark which option is correct.");
 
+const MAX_PROMPTS = 200;
+export const PromptRevision = z.string().regex(/^[0-9a-f]{64}$/);
+export const RoundPrompts = z.array(PromptFields).max(MAX_PROMPTS);
+
 /** Maps a unique violation on teams to a readable message. */
 export function rethrowTeamConflict(err: unknown): never {
   if (isUniqueViolation(err)) {

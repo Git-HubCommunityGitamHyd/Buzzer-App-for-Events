@@ -109,7 +109,7 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const [haptics, setHaptics] = useState(() => {
     try { return localStorage.getItem(HAPTICS_KEY) !== "off"; } catch { return true; }
   });
-  const [lastScore, setLastScore] = useState<{ score: number; rank: number | null; total: number } | null>(null);
+
   const lastResult = useRef<string | null>(null);
 
   useEffect(() => {
@@ -120,20 +120,16 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   const standing = snapshot?.teamStanding;
   // Our team is in the snapshot only while our event is the open or live one.
   const inEvent = !!myTeam;
-  // Remember our last standing so the wrap-up screen can show it after the event ends.
-  if (myTeam && standing) {
-    if (lastScore?.score !== myTeam.score || lastScore.rank !== standing.rank || lastScore.total !== standing.total) {
-      setLastScore({ score: myTeam.score, ...standing });
-    }
-  }
-
   // Keep the screen awake while playing so the buzzer is always one tap away.
   useWakeLock(inEvent);
 
   // Play a cue when the scorer calls our answer.
   const myBuzz = snapshot?.question?.buzzes.find((b) => b.teamId === teamId);
   useEffect(() => {
-    if (!myBuzz?.result) return;
+    if (!myBuzz?.result) {
+      lastResult.current = null;
+      return;
+    }
     const key = `${myBuzz.id}:${myBuzz.result}`;
     if (lastResult.current === key) return;
     lastResult.current = key;
@@ -177,7 +173,7 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
   if (!snapshot) {
     body = <div className="grid flex-1 place-items-center"><Spinner /></div>;
   } else if (!snapshot.event || !inEvent) {
-    body = <EventOver last={lastScore} />;
+    body = <EventOver version={snapshot.version} />;
   } else {
     const st = buzzerStatus(snapshot, teamId, pendingFor);
     const q = snapshot.question;
@@ -201,7 +197,7 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <TeamSwatch color={myTeam?.color ?? "#3fb950"} size={14} />
           <div className="min-w-0">
-            <p className="truncate font-semibold leading-tight">{me.teamName}</p>
+            <p className="truncate font-semibold leading-tight">{myTeam?.name ?? me.teamName}</p>
             <p className="tnum text-sm leading-tight text-muted">
               {myTeam ? `${myTeam.score} pts` : "Signed in"}
               {myTeam && showBoard && standing ? `, ${ordinal(standing.rank)} of ${standing.total}` : ""}
@@ -292,16 +288,25 @@ function SoundPicker({ current, onError }: { current: string; onError: (m: strin
   );
 }
 
-function EventOver({ last }: { last: { score: number; rank: number | null; total: number } | null }) {
+function EventOver({ version }: { version: number }) {
+  const [last, setLast] = useState<{ score: number; rank: number; total: number } | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api<{ finalStanding: typeof last }>("/api/team")
+      .then(({ finalStanding }) => { if (!cancelled) setLast(finalStanding); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [version]);
+
   return (
     <div className="grid flex-1 place-content-center justify-items-center gap-4 text-center">
       {last ? (
         <>
           <p className="text-sm text-accent">That&apos;s a wrap</p>
           <h1 className="text-4xl font-semibold tracking-tight">
-            {last.rank ? `${ordinal(last.rank)} place` : "Thanks for playing"}
+            {ordinal(last.rank)} place
           </h1>
-          <p className="tnum text-muted">You finished with {last.score} points{last.total ? ` out of ${last.total} teams` : ""}.</p>
+          <p className="tnum text-muted">You scored {last.score} points in a field of {last.total} teams.</p>
         </>
       ) : (
         <>
@@ -317,13 +322,26 @@ function useWakeLock(active: boolean) {
   useEffect(() => {
     if (!active || !("wakeLock" in navigator)) return;
     let lock: WakeLockSentinel | null = null;
+    let disposed = false;
+    let acquiring = false;
     const acquire = async () => {
-      try { lock = await navigator.wakeLock.request("screen"); } catch {}
+      if (acquiring || (lock && !lock.released)) return;
+      acquiring = true;
+      try {
+        const next = await navigator.wakeLock.request("screen");
+        if (disposed) await next.release();
+        else lock = next;
+      } catch {
+        // Screen wake lock may be unavailable while the page is hidden.
+      } finally {
+        acquiring = false;
+      }
     };
     const onVisible = () => { if (document.visibilityState === "visible") void acquire(); };
     void acquire();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      disposed = true;
       document.removeEventListener("visibilitychange", onVisible);
       void lock?.release();
     };

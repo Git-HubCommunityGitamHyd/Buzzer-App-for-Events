@@ -69,7 +69,7 @@ npm run import:deck -- "Quiz.pptx" --key "Answer Key.md"                        
 npm run import:deck -- "Quiz.pptx" --key "Answer Key.md" --event <eventId> --apply  # save
 ```
 
-It expects round title slides (a section header, or just a number and a name) followed by question slides with the question in one text box and the options in another, one per line. A picture on a question slide comes along. The answer key is Markdown with `## Round N` headings and lines like `1. Question → **C (Option 3): Answer**`. `--apply` replaces the questions of the event's rounds in order (deck round 1 into the first round) through the admin API, so `npm run dev` or the deployed URL (`--url`) must be reachable. Keep decks and answer keys out of this repo.
+It expects round title slides (a section header, or just a number and a name) followed by question slides with the question in one text box and the options in another, one per line. A picture on a question slide comes along. The answer key is Markdown with `## Round N` headings and lines like `1. Question → **C (Option 3): Answer**`. `--apply` replaces the questions of the event's rounds in order (deck round 1 into the first round) in one transaction through the admin API, so `npm run dev` or the deployed URL (`--url`) must be reachable. Keep decks and answer keys out of this repo.
 
 ## Edge cases handled
 

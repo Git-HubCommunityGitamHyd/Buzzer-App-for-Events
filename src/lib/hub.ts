@@ -14,7 +14,7 @@ const REFRESH_MS = 8_000;
 
 /** "staff", or the team watching and its event. */
 export type View = "staff" | { teamId: string | undefined; eventId: string | undefined };
-type Listener = { view: View; send: (json: string) => void; last: string };
+type Listener = { view: View; send: (json: string | null) => void; last: string };
 type Snapshots = { team: GameSnapshot; staff: GameSnapshot };
 
 type Hub = {
@@ -33,10 +33,10 @@ function render(view: View, snap: Snapshots) {
   return JSON.stringify(view === "staff" ? snap.staff : teamView(snap.team, view.eventId, view.teamId));
 }
 
-/** Sends the listener its view unless it already has exactly that. */
+/** A successful refresh also confirms the stream is current when its view hasn't changed. */
 function deliver(l: Listener, snap: Snapshots) {
   const json = render(l.view, snap);
-  if (json === l.last) return;
+  if (json === l.last) return l.send(null);
   l.last = json;
   l.send(json);
 }
@@ -49,7 +49,7 @@ async function tick(force = false) {
     const version = Number(rows[0].version);
     if (!force && version === hub.version && Date.now() - hub.builtAt < REFRESH_MS) return;
     const snap = await buildSnapshot();
-    hub.version = version;
+    hub.version = snap.staff.version;
     hub.builtAt = Date.now();
     hub.snap = snap;
     for (const l of hub.listeners) deliver(l, snap);
@@ -60,7 +60,7 @@ async function tick(force = false) {
   }
 }
 
-export function subscribe(view: View, send: (json: string) => void) {
+export function subscribe(view: View, send: (json: string | null) => void) {
   const listener: Listener = { view, send, last: "" };
   hub.listeners.add(listener);
   if (hub.snap) deliver(listener, hub.snap);

@@ -45,6 +45,9 @@ const game = (body) => admin("/api/game", body);
 const state = async () => (await admin("/api/state")).data;
 const scoreOf = (s, i) => s.teams.find((t) => t.id === teams[i].id)?.score;
 const statusPath = (id) => `/api/admin/events/${id}/status`;
+const roundsPath = (id) => `/api/admin/events/${id}/rounds`;
+const putPrompts = ({ id, promptRevision }, prompts) =>
+  admin(`/api/admin/rounds/${id}/prompts`, { prompts, revision: promptRevision }, "PUT");
 
 before(async () => {
   assert.ok(ADMIN, "ADMIN_PASSWORD must be set (it is read from .env.local)");
@@ -56,7 +59,7 @@ before(async () => {
   const { rounds } = (await admin(`/api/admin/events/${eventId}/rounds`)).data;
   assert.ok(rounds.length > 0, "new events start with default rounds");
   await admin(`/api/admin/rounds/${rounds[0].id}`, POINTS, "PATCH");
-  await admin(`/api/admin/rounds/${rounds[0].id}/prompts`, { prompts: [PROMPT] }, "PUT");
+  assert.equal((await putPrompts(rounds[0], [PROMPT])).status, 200);
 
   const created = await admin(`/api/admin/events/${eventId}/teams`, {
     teams: [1, 2, 3].map((n) => ({ name: `Test ${n}`, username: `${tag}-${n}`, password: PASSWORD })),
@@ -85,7 +88,7 @@ after(async () => {
 describe("event setup", () => {
   it("validates multiple-choice questions", async () => {
     const { rounds } = (await admin(`/api/admin/events/${eventId}/rounds`)).data;
-    const put = (prompts) => admin(`/api/admin/rounds/${rounds[1].id}/prompts`, { prompts }, "PUT");
+    const put = (prompts) => putPrompts(rounds[1], prompts);
     assert.equal((await put([{ text: "Q", answer: "C", options: ["A", "B"] }])).status, 400, "answer must be an option");
     assert.equal((await put([{ text: "Q", answer: "A", options: ["A"] }])).status, 400, "needs two options");
     assert.equal((await put([{ text: "Q", answer: "A", options: ["A", "a"] }])).status, 400, "options must differ");
@@ -97,7 +100,7 @@ describe("event setup", () => {
   it("allows up to eight options", async () => {
     const { rounds } = (await admin(`/api/admin/events/${eventId}/rounds`)).data;
     const options = (n) => Array.from({ length: n }, (_, i) => `Option ${i + 1}`);
-    const put = (n) => admin(`/api/admin/rounds/${rounds[2].id}/prompts`, { prompts: [{ text: "Q", answer: "Option 1", options: options(n) }] }, "PUT");
+    const put = (n) => putPrompts(rounds[2], [{ text: "Q", answer: "Option 1", options: options(n) }]);
     assert.equal((await put(8)).status, 200);
     assert.equal((await put(9)).status, 400);
   });
@@ -122,7 +125,7 @@ describe("event setup", () => {
     assert.equal((await teams[0].call("/api/admin/images", PNG, "POST", "image/png")).status, 403);
 
     const { rounds } = (await admin(`/api/admin/events/${eventId}/rounds`)).data;
-    const put = (image) => admin(`/api/admin/rounds/${rounds[2].id}/prompts`, { prompts: [{ text: "What does this print?", answer: "6 5", image }] }, "PUT");
+    const put = (image) => putPrompts(rounds[2], [{ text: "What does this print?", answer: "6 5", image }]);
     assert.equal((await put("0".repeat(64))).status, 400, "unknown picture");
     assert.equal((await put(id)).status, 200);
     assert.equal((await admin(`/api/admin/events/${eventId}/rounds`)).data.rounds[2].prompts[0].image, id);
@@ -131,7 +134,28 @@ describe("event setup", () => {
     assert.equal(image.status, 200);
     assert.match(image.headers.get("cache-control"), /\bno-store\b/);
     assert.equal((await teams[0].call(`/api/images/${id}`)).status, 403, "a picture can give the question away");
-    assert.equal((await admin("/api/images/not-a-hash")).status, 404);
+    const missing = await admin("/api/images/not-a-hash");
+    assert.equal(missing.status, 404);
+    assert.match(missing.headers.get("cache-control"), /\bno-store\b/);
+  });
+
+  it("applies deck rounds atomically and rejects a stale or reordered target", async () => {
+    const path = `/api/admin/events/${eventId}/rounds`;
+    const { rounds } = (await admin(path)).data;
+    const changes = rounds.slice(0, 2).map((round, i) => ({
+      id: round.id, revision: round.promptRevision, prompts: [{ text: `Imported ${i + 1}` }],
+    }));
+    const broken = [changes[0], { ...changes[1], prompts: [{ text: "Missing picture", image: "0".repeat(64) }] }];
+    assert.equal((await admin(path, { rounds: broken }, "PUT")).status, 400);
+    assert.deepEqual((await admin(path)).data.rounds[0].prompts, rounds[0].prompts);
+    assert.equal((await admin(path, { rounds: [...changes].reverse() }, "PUT")).status, 409);
+    assert.equal((await admin(path, { rounds: changes }, "PUT")).status, 200);
+    const applied = (await admin(path)).data.rounds;
+    assert.deepEqual(applied.slice(0, 2).map((round) => round.prompts[0].text), ["Imported 1", "Imported 2"]);
+    assert.equal((await putPrompts(rounds[0], [{ text: "Stale edit" }])).status, 409);
+    assert.equal((await admin(path, { rounds: changes }, "PUT")).status, 409, "the CLI must refresh its revisions");
+    const restore = applied.slice(0, 2).map(({ id, promptRevision }, i) => ({ id, prompts: rounds[i].prompts, revision: promptRevision }));
+    assert.equal((await admin(path, { rounds: restore }, "PUT")).status, 200);
   });
 
   it("saves a stage theme from the list only", async () => {
@@ -205,7 +229,7 @@ describe("buzzer flow", () => {
   it("advances only once when two hosts start the same next question", async () => {
     assert.equal((await game({ action: "live", eventId })).status, 200);
     const { event } = await state();
-    const next = { action: "next", eventId, roundId: event.round.id, questionId: null };
+    const next = { action: "next", eventId, roundId: event.round.id, questionId: null, attempt: null };
     const calls = await Promise.all([game(next), game(next)]);
     assert.deepEqual(calls.map(({ status }) => status).sort(), [200, 409]);
     assert.equal((await state()).question.number, 1);
@@ -233,12 +257,12 @@ describe("buzzer flow", () => {
   it("lets the host reveal the answer and put overview slides on the stage", async () => {
     const { question } = await state();
     assert.equal(question.revealed, false);
-    assert.equal((await game({ action: "reveal", questionId: question.id, revealed: true })).status, 200);
+    assert.equal((await game({ action: "reveal", questionId: question.id, attempt: question.attempt, revealed: true })).status, 200);
     assert.equal((await state()).question.revealed, true);
-    assert.equal((await teams[0].call("/api/game", { action: "reveal", questionId: question.id, revealed: false })).status, 403);
+    assert.equal((await teams[0].call("/api/game", { action: "reveal", questionId: question.id, attempt: question.attempt, revealed: false })).status, 403);
     const teamView = (await teams[0].call("/api/state")).data;
     assert.ok(!JSON.stringify(teamView).includes(PROMPT.answer), "revealing on stage doesn't send the answer to phones");
-    assert.equal((await game({ action: "reveal", questionId: question.id, revealed: false })).status, 200);
+    assert.equal((await game({ action: "reveal", questionId: question.id, attempt: question.attempt, revealed: false })).status, 200);
 
     assert.equal((await game({ action: "stage", eventId, view: "board" })).status, 200);
     assert.equal((await state()).event.stageView, "board");
@@ -250,10 +274,13 @@ describe("buzzer flow", () => {
     let s = await state();
     const [first, second] = s.question.buzzes;
     assert.equal(s.question.answeringBuzzId, first.id);
-
-    assert.equal((await game({ action: "mark", buzzId: first.id, result: "wrong" })).status, 200);
-    // A double tap on the same call is refused instead of scoring twice.
-    assert.equal((await game({ action: "mark", buzzId: first.id, result: "wrong" })).status, 409);
+    const { attempt, id: questionId } = s.question;
+    const reset = { action: "reset", questionId, attempt, lastCallId: null };
+    const wrong = { action: "mark", buzzId: first.id, attempt, result: "wrong" };
+    assert.deepEqual((await game(wrong)).data, { points: POINTS.wrongPoints });
+    // A second action from before scoring cannot replace the call or reset its buzzes.
+    assert.equal((await game(wrong)).status, 409);
+    assert.equal((await game(reset)).status, 409);
 
     s = await state();
     assert.equal(s.question.answeringBuzzId, second.id);
@@ -261,9 +288,10 @@ describe("buzzer flow", () => {
     const leader = events.find((event) => event.id === eventId).leader;
     assert.equal(s.teams.find((team) => team.name === leader).score, 0);
     const [mark, ...snapshots] = await Promise.all([
-      game({ action: "mark", buzzId: second.id, result: "correct" }), state(), state(), state(),
+      game({ action: "mark", buzzId: second.id, attempt, result: "correct" }), state(), state(), state(),
     ]);
     assert.equal(mark.status, 200);
+    assert.deepEqual(mark.data, { points: POINTS.stealPoints });
     for (const snap of snapshots) {
       const correct = snap.question.buzzes.find((b) => b.id === second.id).result === "correct";
       assert.equal(snap.teams.find((t) => t.id === second.teamId).score, correct ? POINTS.stealPoints : 0);
@@ -281,11 +309,12 @@ describe("buzzer flow", () => {
 
   it("can hide an answer after a correct mark and protects the displayed prompt", async () => {
     const { event, question } = await state();
-    const path = `/api/admin/rounds/${event.round.id}/prompts`;
+    const { rounds } = (await admin(roundsPath(eventId))).data;
+    const round = rounds.find((r) => r.id === event.round.id);
     const other = { text: "A later question", answer: "A later answer" };
-    assert.equal((await admin(path, { prompts: [other, PROMPT] }, "PUT")).status, 409);
-    assert.equal((await admin(path, { prompts: [PROMPT, other] }, "PUT")).status, 200);
-    assert.equal((await game({ action: "reveal", questionId: question.id, revealed: false })).status, 200);
+    assert.equal((await putPrompts(round, [other, PROMPT])).status, 409);
+    assert.equal((await putPrompts(round, [PROMPT, other])).status, 200);
+    assert.equal((await game({ action: "reveal", questionId: question.id, attempt: question.attempt, revealed: false })).status, 200);
     assert.equal((await state()).question.revealed, false);
   });
 
@@ -317,11 +346,17 @@ describe("buzzer flow", () => {
   });
 
   it("undo restores the previous call and reopens the question", async () => {
-    const { question } = await state();
-    const undo = { action: "undo", questionId: question.id, buzzId: question.buzzes[1].id };
+    const { question, staff } = await state();
+    const undo = { action: "undo", questionId: question.id, callId: staff.lastCallId };
+    const mark = { action: "mark", buzzId: question.buzzes[1].id, attempt: question.attempt, result: "correct" };
     assert.equal((await game(undo)).status, 200);
     assert.equal((await game(undo)).status, 409);
-    const s = await state();
+    assert.equal((await game(mark)).status, 409, "a pending mark from before Undo must fail");
+    let s = await state();
+    assert.equal((await game({ ...mark, attempt: s.question.attempt })).status, 200);
+    assert.equal((await game(undo)).status, 409, "the same buzz now has a different scoring call");
+    assert.equal((await game({ ...undo, callId: (await state()).staff.lastCallId })).status, 200);
+    s = await state();
     const second = s.question.buzzes[1];
     assert.equal(second.result, null);
     assert.equal(s.question.answeringBuzzId, second.id);
@@ -331,14 +366,23 @@ describe("buzzer flow", () => {
   });
 
   it("reset with undo clears buzzes and this question's points", async () => {
-    const { question } = await state();
-    const reset = { action: "reset", questionId: question.id, attempt: question.attempt, undoPoints: true };
+    const { event, question, staff } = await state();
+    const reset = { action: "reset", questionId: question.id, attempt: question.attempt, lastCallId: staff.lastCallId };
     assert.equal((await game(reset)).status, 200);
     assert.equal((await game(reset)).status, 409);
+    const kept = await state();
+    assert.ok(kept.teams.some((t) => t.score === POINTS.wrongPoints));
+    assert.equal(kept.staff.lastCallId, null);
+    assert.equal(kept.staff.hasScoring, true);
+    assert.equal((await game({ ...reset, attempt: kept.question.attempt, lastCallId: null, undoPoints: true })).status, 200);
+    assert.equal((await game({ action: "status", questionId: question.id, attempt: question.attempt, status: "closed" })).status, 409);
+    assert.equal((await game({ action: "reveal", questionId: question.id, attempt: question.attempt, revealed: true })).status, 409);
+    assert.equal((await game({ action: "next", eventId, roundId: event.round.id, questionId: question.id, attempt: question.attempt })).status, 409);
     const late = await teams[0].call("/api/team", { action: "buzz", questionId: question.id, attempt: question.attempt });
     assert.deepEqual(late.data, { ok: false, reason: "stale" });
     const s = await state();
     assert.equal(s.question.buzzes.length, 0);
+    assert.equal(s.question.revealed, false);
     assert.equal(s.question.status, "open");
     assert.ok(s.teams.every((t) => t.score === 0));
   });
@@ -348,24 +392,33 @@ describe("buzzer flow", () => {
     for (const t of teams) await t.call("/api/team", { action: "buzz", questionId: q.id, attempt: q.attempt });
     for (let i = 0; i < teams.length; i++) {
       const s = await state();
-      await game({ action: "mark", buzzId: s.question.answeringBuzzId, result: "wrong" });
+      assert.equal((await game({ action: "mark", buzzId: s.question.answeringBuzzId, attempt: s.question.attempt, result: "wrong" })).status, 200);
     }
     const s = await state();
     assert.equal(s.question.status, "closed");
+    assert.equal((await game({ action: "status", questionId: q.id, attempt: q.attempt, status: "open" })).status, 409, "an old open can't reopen a closed question");
     const { wrongPoints, stealWrongPoints } = POINTS;
     assert.deepEqual(s.question.buzzes.map((b) => s.teams.find((t) => t.id === b.teamId).score), [wrongPoints, stealWrongPoints, stealWrongPoints]);
   });
 
   it("rejects buzzes on a stale or locked question", async () => {
     const { event, question: old } = await state();
-    assert.equal((await game({ action: "next", eventId, roundId: event.round.id, questionId: old.id, open: false })).status, 200);
+    assert.equal((await game({ action: "next", eventId, roundId: event.round.id, questionId: old.id, attempt: old.attempt, open: false })).status, 200);
     const stale = await teams[0].call("/api/team", { action: "buzz", questionId: old.id, attempt: old.attempt });
     assert.deepEqual(stale.data, { ok: false, reason: "stale" });
 
     const q = (await state()).question;
-    assert.equal((await game({ action: "reset", questionId: old.id, attempt: old.attempt })).status, 409);
+    assert.equal((await game({ action: "reset", questionId: old.id, attempt: old.attempt, lastCallId: null })).status, 409);
     const locked = await teams[0].call("/api/team", { action: "buzz", questionId: q.id, attempt: q.attempt });
     assert.deepEqual(locked.data, { ok: false, reason: "locked" });
+
+    const status = (attempt, status) => game({ action: "status", questionId: q.id, attempt, status });
+    assert.equal((await status(q.attempt, "open")).status, 200);
+    const { attempt } = (await state()).question;
+    assert.equal((await status(attempt, "locked")).status, 200);
+    assert.equal((await status(attempt, "open")).status, 200);
+    const delayed = await teams[0].call("/api/team", { action: "buzz", questionId: q.id, attempt });
+    assert.deepEqual(delayed.data, { ok: false, reason: "stale" });
   });
 
   it("won't delete an event while it's live", async () => {
@@ -402,7 +455,9 @@ describe("access control", () => {
   it("lets staff run the game but not set it up", { skip: !STAFF && "STAFF_PASSWORD not set" }, async () => {
     const staff = client();
     assert.equal((await staff("/api/auth/staff", { password: STAFF })).status, 200);
-    assert.equal((await staff("/api/game", { action: "status", questionId: (await state()).question.id, status: "open" })).status, 200);
+    const { question } = await state();
+    assert.equal((await staff("/api/game", { action: "status", questionId: question.id, attempt: question.attempt, status: "open" })).status, 200);
+    assert.equal((await staff("/api/team")).status, 403);
     assert.equal((await staff(`/api/admin/events/${eventId}/results`)).status, 200);
     assert.equal((await staff("/api/admin/events")).status, 403);
     assert.equal((await staff(`/api/admin/events/${eventId}/teams`, { teams: [{ name: "Sneaky" }] })).status, 403);
@@ -415,6 +470,11 @@ describe("access control", () => {
     assert.equal(view.event, null);
     assert.deepEqual(view.teams, []);
     assert.equal(view.staff, null);
+    const results = (await admin(`/api/admin/events/${eventId}/results`)).data;
+    const score = results.teams.find((team) => team.id === teams[0].id).score;
+    const { status, data } = await teams[0].call("/api/team");
+    assert.equal(status, 200);
+    assert.deepEqual(data, { finalStanding: { score, rank: results.teams.filter((team) => team.score > score).length + 1, total: results.teams.length } });
     const buzz = await teams[0].call("/api/team", { action: "buzz", questionId: crypto.randomUUID(), attempt: null });
     assert.deepEqual(buzz.data, { ok: false, reason: "not-live" });
     assert.equal((await teams[0].call("/api/team", { action: "sound", sound: "classic" })).status, 409);
@@ -440,13 +500,18 @@ describe("access control", () => {
     assert.equal((await admin(statusPath(eventId), { to: "resume" })).status, 200);
     const { question, rounds } = await state();
     const prompt = { text: "What does || do?", answer: "Logical OR", options: [], image: null };
-    assert.equal((await admin(`/api/admin/rounds/${rounds[1].id}/prompts`, { prompts: [prompt] }, "PUT")).status, 200);
-    assert.equal((await game({ action: "round", roundId: rounds[1].id })).status, 200);
+    const { rounds: editable } = (await admin(roundsPath(eventId))).data;
+    assert.equal((await putPrompts(editable[1], [prompt])).status, 200);
+    const change = { action: "round", eventId, fromRoundId: rounds[0].id, questionId: question.id };
+    assert.equal((await game({ ...change, roundId: rounds[1].id })).status, 200);
+    assert.equal((await game({ ...change, roundId: rounds[2].id })).status, 409);
+    assert.equal((await game({ action: "adjust", eventId, roundId: rounds[0].id, teamId: teams[0].id, points: 1 })).status, 409);
+    assert.deepEqual((await teams[0].call("/api/team")).data, { finalStanding: null });
     assert.equal((await state()).question, null);
-    assert.equal((await game({ action: "reset", questionId: question.id, attempt: question.attempt })).status, 409);
-    assert.equal((await game({ action: "next", eventId, roundId: rounds[0].id, questionId: question.id })).status, 409);
+    assert.equal((await game({ action: "reset", questionId: question.id, attempt: question.attempt, lastCallId: null })).status, 409);
+    assert.equal((await game({ action: "next", eventId, roundId: rounds[0].id, questionId: question.id, attempt: question.attempt })).status, 409);
     assert.equal((await game({ action: "stage", eventId, view: "board" })).status, 200);
-    assert.equal((await game({ action: "next", eventId, roundId: rounds[1].id, questionId: null })).status, 200);
+    assert.equal((await game({ action: "next", eventId, roundId: rounds[1].id, questionId: null, attempt: null })).status, 200);
     const next = await state();
     assert.equal(next.event.stageView, "live", "a new question puts the stage back on the game");
     assert.equal(next.question.number, 1);
@@ -464,7 +529,7 @@ describe("access control", () => {
     const { data } = await teams[0].call("/api/state");
     assert.equal(data.event, null);
     const { data: { rounds } } = await admin(`/api/admin/events/${eventId}/rounds`);
-    assert.equal((await game({ action: "round", roundId: rounds[0].id })).status, 404);
+    assert.equal((await game({ action: "round", eventId, fromRoundId: rounds[0].id, questionId: null, roundId: rounds[1].id })).status, 409);
     assert.equal((await game({ action: "end", eventId: laterEventId })).status, 200);
   });
 

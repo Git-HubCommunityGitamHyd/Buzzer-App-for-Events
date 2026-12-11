@@ -76,7 +76,7 @@ async function readSnapshot(c: PoolClient) {
     staff: null,
   };
   const e = active.rows[0];
-  if (!e) return { team: base, staff: { ...base, staff: { prompt: null, promptCount: 0, finale: await recentFinale(c) } } };
+  if (!e) return { team: base, staff: { ...base, staff: { prompt: null, promptCount: 0, lastCallId: null, hasScoring: false, finale: await recentFinale(c) } } };
 
   const rounds = await c.query<RoundRow>("select * from rounds where event_id = $1 order by position, created_at", [e.id]);
   const teams = await c.query(
@@ -106,6 +106,7 @@ async function readSnapshot(c: PoolClient) {
 
   const latest = question.rows[0];
   const q = e.current_round_id && latest?.round_id === e.current_round_id ? latest : undefined;
+  const call = q ? await lastCall(c, q.id) : undefined;
   if (q) {
     const buzzes = await c.query<BuzzRow & { points: number | null }>(
       `select id, team_id, result,
@@ -140,7 +141,9 @@ async function readSnapshot(c: PoolClient) {
 
   return {
     team: { ...snapshot, staff: null },
-    staff: { ...snapshot, staff: { prompt, promptCount, finale: null } },
+    staff: { ...snapshot, staff: {
+      prompt, promptCount, lastCallId: call?.buzz_id ? call.id : null, hasScoring: !!call, finale: null,
+    } },
   };
 }
 
@@ -193,6 +196,20 @@ async function requireLiveQuestion(c: PoolClient, questionId?: string) {
   }
   if (questionId && q.id !== questionId) throw new HttpError(409, "The question has changed. Try again.");
   return { event, q };
+}
+
+async function lastCall(c: PoolClient, questionId: string) {
+  const { rows } = await c.query<{ id: string; buzz_id: string | null; kind: string }>(
+    `select id, buzz_id, kind from score_events
+      where question_id = $1 and kind <> 'adjust'
+      order by (buzz_id is not null) desc, created_at desc, id desc limit 1`,
+    [questionId],
+  );
+  return rows[0];
+}
+
+function requireAttempt(q: { attempt: string | null }, attempt: string | null) {
+  if (q.attempt !== attempt) throw new HttpError(409, "The buzzers have already changed. Try again.");
 }
 
 function activeConflict(err: unknown): never {
@@ -259,11 +276,16 @@ export async function resumeEvent(eventId: string) {
   });
 }
 
-export async function setRound(roundId: string) {
+export async function setRound(eventId: string, fromRoundId: string | null, questionId: string | null, roundId: string) {
   return tx(async (c) => {
-    const e = await lockActiveEvent(c);
+    const e = await lockActiveEvent(c, eventId);
     const r = await c.query("select 1 from rounds where id = $1 and event_id = $2", [roundId, e.id]);
     if (!r.rowCount) throw new HttpError(404, "That round isn't part of this event.");
+    if (e.current_round_id !== fromRoundId) throw new HttpError(409, "The round has changed. Try again.");
+    const q = await lockCurrentQuestion(c, e.id);
+    if ((q && q.round_id === fromRoundId ? q.id : null) !== questionId) {
+      throw new HttpError(409, "The question has changed. Try again.");
+    }
     if (roundId === e.current_round_id) return;
     await c.query("update events set current_round_id = $2, stage_view = 'live' where id = $1", [e.id, roundId]);
     // Close the previous round's question so numbering restarts cleanly in the new round.
@@ -273,15 +295,17 @@ export async function setRound(roundId: string) {
 
 // ---------- question flow (host) ----------
 
-export async function nextQuestion(eventId: string, roundId: string, questionId: string | null, openBuzzers: boolean) {
+export async function nextQuestion(eventId: string, roundId: string, questionId: string | null, attempt: string | null, openBuzzers: boolean) {
   return tx(async (c) => {
     const e = await lockActiveEvent(c, eventId);
     if (e.status !== "live") throw new HttpError(409, "Go live before starting questions.");
     if (e.current_round_id !== roundId) throw new HttpError(409, "The round has changed. Try again.");
     const q = await lockCurrentQuestion(c, e.id);
-    if ((q?.round_id === roundId ? q.id : null) !== questionId) {
+    const current = q?.round_id === roundId ? q : null;
+    if ((current?.id ?? null) !== questionId) {
       throw new HttpError(409, "The question has changed. Try again.");
     }
+    requireAttempt(current ?? { attempt: null }, attempt);
     await c.query("update questions set status = 'closed' where event_id = $1 and status <> 'closed'", [e.id]);
     // A new question always puts the stage back on the game.
     await c.query("update events set stage_view = 'live' where id = $1", [e.id]);
@@ -297,26 +321,31 @@ export async function nextQuestion(eventId: string, roundId: string, questionId:
   });
 }
 
-export async function setQuestionStatus(status: QuestionStatus, questionId: string) {
+export async function setQuestionStatus(status: QuestionStatus, questionId: string, attempt: string | null) {
   return tx(async (c) => {
     const { q } = await requireLiveQuestion(c, questionId);
+    requireAttempt(q, attempt);
     if (q.status === "closed" && status !== "closed") {
-      // Reopening a closed question would let teams buzz after a correct answer.
-      const { rowCount } = await c.query("select 1 from buzzes where question_id = $1 and result = 'correct'", [q.id]);
-      if (rowCount) throw new HttpError(409, "This question was answered correctly. Undo that call first, or start the next question.");
+      throw new HttpError(409, "This question is closed. Undo, reset, or start the next question.");
     }
     await c.query(
-      "update questions set status = $2, opened_at = case when $2 = 'open' then coalesce(opened_at, clock_timestamp()) else opened_at end where id = $1",
+      `update questions set status = $2,
+          opened_at = case when $2 = 'open' and status <> 'open' then clock_timestamp() else opened_at end
+        where id = $1`,
       [q.id, status],
     );
   });
 }
 
 /** Clears every buzz on the current question and reopens it. Optionally removes points scored on it. */
-export async function resetQuestion(undoPoints: boolean, questionId: string, attempt: string | null) {
+export async function resetQuestion(undoPoints: boolean, questionId: string, attempt: string | null, lastCallId: string | null) {
   return tx(async (c) => {
     const { q } = await requireLiveQuestion(c, questionId);
-    if (q.attempt !== attempt) throw new HttpError(409, "The buzzers have already changed. Try again.");
+    requireAttempt(q, attempt);
+    const call = await lastCall(c, q.id);
+    if ((call?.buzz_id ? call.id : null) !== lastCallId) {
+      throw new HttpError(409, "The last call has changed. Try again.");
+    }
     if (undoPoints) await c.query("delete from score_events where question_id = $1 and kind <> 'adjust'", [q.id]);
     await c.query("delete from buzzes where question_id = $1", [q.id]);
     await c.query("update questions set status = 'open', opened_at = clock_timestamp(), revealed = false where id = $1", [q.id]);
@@ -324,9 +353,10 @@ export async function resetQuestion(undoPoints: boolean, questionId: string, att
 }
 
 /** Shows or hides the answer of the current question on the stage. */
-export async function revealAnswer(questionId: string, revealed: boolean) {
+export async function revealAnswer(questionId: string, attempt: string | null, revealed: boolean) {
   return tx(async (c) => {
     const { q } = await requireLiveQuestion(c, questionId);
+    requireAttempt(q, attempt);
     await c.query("update questions set revealed = $2 where id = $1", [q.id, revealed]);
   });
 }
@@ -342,9 +372,10 @@ export async function setStageView(eventId: string, view: StageView) {
 
 // ---------- scoring (scorer) ----------
 
-export async function markAnswer(buzzId: string, result: "correct" | "wrong") {
+export async function markAnswer(buzzId: string, attempt: string | null, result: "correct" | "wrong") {
   return tx(async (c) => {
     const { event, q } = await requireLiveQuestion(c);
+    requireAttempt(q, attempt);
     const buzzes = await c.query<BuzzRow>(
       "select id, team_id, result, 0 as gap_ms from buzzes where question_id = $1 order by buzzed_at, id",
       [q.id],
@@ -369,7 +400,7 @@ export async function markAnswer(buzzId: string, result: "correct" | "wrong") {
 
     if (result === "correct") {
       await c.query("update questions set status = 'closed', revealed = true where id = $1", [q.id]);
-      return;
+      return { points };
     }
     // Every team that has signed in has buzzed and nobody is left to answer: close it.
     const remaining = buzzes.rows.filter((b) => b.result === null && b.id !== buzzId).length;
@@ -381,25 +412,22 @@ export async function markAnswer(buzzId: string, result: "correct" | "wrong") {
     if (remaining === 0 && rows[0].buzzed >= rows[0].teams) {
       await c.query("update questions set status = 'closed' where id = $1", [q.id]);
     }
+    return { points };
   });
 }
 
 /** Reverts the most recent correct/wrong call on the current question. */
-export async function undoLastMark(questionId: string, buzzId: string) {
+export async function undoLastMark(questionId: string, callId: string) {
   return tx(async (c) => {
     const { q } = await requireLiveQuestion(c, questionId);
-    const { rows } = await c.query(
-      `select id, buzz_id, kind from score_events
-        where question_id = $1 and buzz_id is not null and kind <> 'adjust'
-        order by created_at desc limit 1`,
-      [q.id],
-    );
-    if (rows[0]?.buzz_id !== buzzId) throw new HttpError(409, "The last call has changed. Try again.");
-    await c.query("delete from score_events where id = $1", [rows[0].id]);
-    await c.query("update buzzes set result = null where id = $1", [rows[0].buzz_id]);
+    const call = await lastCall(c, q.id);
+    if (!call?.buzz_id || call.id !== callId) throw new HttpError(409, "The last call has changed. Try again.");
+    await c.query("delete from score_events where id = $1", [call.id]);
+    await c.query("update buzzes set result = null where id = $1", [call.buzz_id]);
     await c.query(
-      "update questions set status = 'open', revealed = revealed and not $2 where id = $1 and status = 'closed'",
-      [q.id, ["correct", "steal_correct"].includes(rows[0].kind)],
+      `update questions set status = case when status = 'closed' then 'open' else status end,
+          revealed = revealed and not $2, opened_at = clock_timestamp() where id = $1`,
+      [q.id, ["correct", "steal_correct"].includes(call.kind)],
     );
   });
 }
@@ -408,7 +436,7 @@ export async function undoLastMark(questionId: string, buzzId: string) {
  * Manual bonus or penalty. Staff can adjust the event in progress; admins can also fix
  * the final scores of a draft or ended event.
  */
-export async function adjustScore(eventId: string, teamId: string, points: number, note: string, anyEvent: boolean) {
+export async function adjustScore(eventId: string, roundId: string | null, teamId: string, points: number, note: string, anyEvent: boolean) {
   return tx(async (c) => {
     const { rows } = await c.query(
       "select current_round_id, status from events where id = $1 for update",
@@ -417,6 +445,7 @@ export async function adjustScore(eventId: string, teamId: string, points: numbe
     const team = await c.query("select 1 from teams where id = $1 and event_id = $2", [teamId, eventId]);
     if (!rows[0] || !team.rowCount) throw new HttpError(404, "That team isn't part of this event.");
     if (!anyEvent && !["open", "live"].includes(rows[0].status)) throw new HttpError(403, "Only admins can change scores of an event that isn't running.");
+    if (rows[0].current_round_id !== roundId) throw new HttpError(409, "The round has changed. Try again.");
     await c.query(
       `insert into score_events (event_id, team_id, round_id, kind, points, note)
        values ($1, $2, $3, 'adjust', $4, $5)`,
@@ -426,6 +455,22 @@ export async function adjustScore(eventId: string, teamId: string, points: numbe
 }
 
 // ---------- team actions ----------
+
+/** Only the authenticated team's own result is available after its event ends. */
+export async function teamFinalStanding(teamId: string) {
+  const { rows } = await db().query<{ score: number; rank: number; total: number }>(
+    `select score, rank, total from (
+       select t.id, coalesce(sum(s.points), 0)::int as score,
+              rank() over (order by coalesce(sum(s.points), 0) desc)::int as rank,
+              count(*) over ()::int as total
+         from teams own join events e on e.id = own.event_id and e.status = 'ended'
+         join teams t on t.event_id = e.id left join score_events s on s.team_id = t.id
+        where own.id = $1 group by t.id
+     ) standings where id = $1`,
+    [teamId],
+  );
+  return rows[0] ?? null;
+}
 
 export type BuzzOutcome =
   | { ok: true; position: number }
@@ -452,7 +497,7 @@ export async function buzz(teamId: string, questionId: string, attempt: string |
     if (q.status !== "open") return { ok: false, reason: "locked" };
 
     const inserted = await c.query("insert into buzzes (question_id, team_id) values ($1, $2) returning id", [questionId, teamId]);
-    await c.query("update teams set first_seen = coalesce(first_seen, now()), last_seen = now() where id = $1", [teamId]);
+    await c.query("update teams set first_seen = coalesce(first_seen, clock_timestamp()), last_seen = clock_timestamp() where id = $1", [teamId]);
     // Use the same database ordering as the queue, including microseconds and ties.
     const { rows } = await c.query(
       `select count(*)::int as position from buzzes b join buzzes own on own.id = $2
@@ -481,16 +526,17 @@ export async function setTeamSound(teamId: string, sound: string) {
  * the team was offline, so the online dots update.
  */
 export async function heartbeat(teamId: string) {
-  const { rows } = await db().query(
-    `with prev as (select last_seen from teams where id = $1)
-     update teams set last_seen = now(), first_seen = coalesce(first_seen, now())
-      where id = $1 and event_id in (select id from events where status in ('open','live'))
-     returning (select last_seen from prev) as previous`,
-    [teamId],
+  await db().query(
+    `with prev as (select last_seen from teams where id = $1),
+          seen as (
+            update teams set last_seen = greatest(last_seen, clock_timestamp()),
+                             first_seen = coalesce(first_seen, clock_timestamp())
+             where id = $1 and event_id in (select id from events where status in ('open','live'))
+            returning (select last_seen from prev) as previous
+          )
+      update app_state set version = version + 1 where id = 1 and exists (
+        select 1 from seen where previous is null or previous <= now() - make_interval(secs => $2)
+      )`,
+    [teamId, ONLINE_WINDOW_SECONDS],
   );
-  if (!rows[0]) return;
-  const previous = rows[0].previous as Date | null;
-  if (!previous || Date.now() - previous.getTime() > ONLINE_WINDOW_SECONDS * 1000) {
-    await db().query("update app_state set version = version + 1 where id = 1");
-  }
 }

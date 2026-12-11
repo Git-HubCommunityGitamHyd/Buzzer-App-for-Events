@@ -37,7 +37,9 @@ function Scorer() {
       </header>
 
       {!snapshot ? (
-        <div className="grid flex-1 place-items-center"><Spinner /></div>
+        <div className="grid flex-1 place-items-center">
+          {connection === "signed-out" ? <Link href="/staff" className="text-accent">Sign in again</Link> : <Spinner />}
+        </div>
       ) : !live ? (
         <EmptyState title={event ? "Waiting for the host to go live" : "No event is open"} body="This screen wakes up as soon as the first question starts." />
       ) : (
@@ -45,6 +47,10 @@ function Scorer() {
           {q && prompt ? (
             <section className="panel grid gap-2 p-4">
               <p className="text-sm text-pretty text-muted">{prompt.text}</p>
+              {prompt.image ? (
+                // eslint-disable-next-line @next/next/no-img-element -- private, staff-only picture
+                <img src={`/api/images/${prompt.image}`} alt="Question picture" className="max-h-72 max-w-full justify-self-start rounded-xl object-contain" />
+              ) : null}
               {prompt.options.length ? (
                 <PromptOptions prompt={prompt} reveal />
               ) : prompt.answer ? (

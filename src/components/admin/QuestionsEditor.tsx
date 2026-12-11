@@ -64,10 +64,11 @@ function parsePaste(text: string): Draft[] {
 }
 
 export function QuestionsEditor({
-  roundId, initial, onSaved, onDirtyChange,
+  roundId, initial, revision, onSaved, onDirtyChange,
 }: {
   roundId: string;
   initial: PreparedQuestion[];
+  revision: string;
   onSaved: () => void;
   onDirtyChange: (dirty: boolean) => void;
 }) {
@@ -116,7 +117,7 @@ export function QuestionsEditor({
     setBusy(true);
     setError("");
     try {
-      await api(`/api/admin/rounds/${roundId}/prompts`, { prompts: drafts.map(toPayload) }, "PUT");
+      await api(`/api/admin/rounds/${roundId}/prompts`, { prompts: drafts.map(toPayload), revision }, "PUT");
       onDirtyChange(false);
       onSaved();
     } catch (err) {
@@ -269,15 +270,18 @@ function QuestionCard({
 /** Uploads a picture for one question card and reports progress through the draft. */
 function usePictureUpload(onChange: (patch: Partial<Draft>) => void) {
   const [error, setError] = useState("");
+  const latestUpload = useRef(0);
   const upload = async (file: File) => {
+    const request = ++latestUpload.current;
     setError("");
     onChange({ uploading: true });
     try {
       const res = await fetch("/api/admin/images", { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new ApiError(res.status, data.error ?? "Couldn't upload the picture.");
-      onChange({ image: data.id, uploading: false });
+      if (request === latestUpload.current) onChange({ image: data.id, uploading: false });
     } catch (err) {
+      if (request !== latestUpload.current) return;
       setError(errorText(err, "Couldn't upload the picture. Check your connection."));
       onChange({ uploading: false });
     }

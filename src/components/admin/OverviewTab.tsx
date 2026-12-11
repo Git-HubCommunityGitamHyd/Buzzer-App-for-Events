@@ -82,7 +82,7 @@ export function OverviewTab({ event, live, version, reload, toast, confirm }: Ev
             ) : null}
           </div>
         </Section>
-        {teams.length ? <AdjustForm eventId={event.id} teams={teams} toast={toast} /> : null}
+        {teams.length ? <AdjustForm eventId={event.id} roundId={live ? live.event?.round?.id ?? null : event.currentRoundId} teams={teams} toast={toast} /> : null}
       </div>
 
       <Section title="Scoreboard" description={live ? "Updates live." : "Shown while the event is open or live. Final scores are in Results."}>
@@ -96,7 +96,7 @@ export function OverviewTab({ event, live, version, reload, toast, confirm }: Ev
   );
 }
 
-function AdjustForm({ eventId, teams, toast }: { eventId: string; teams: EventTeam[]; toast: Toast }) {
+function AdjustForm({ eventId, roundId, teams, toast }: { eventId: string; roundId: string | null; teams: EventTeam[]; toast: Toast }) {
   const { run, busy } = useAction(toast);
   const [teamId, setTeamId] = useState("");
   const [points, setPoints] = useState("");
@@ -106,7 +106,7 @@ function AdjustForm({ eventId, teams, toast }: { eventId: string; teams: EventTe
     e.preventDefault();
     const n = Number(points);
     if (!teamId || !Number.isInteger(n) || n === 0) return toast("Pick a team and a whole number of points.");
-    if ((await run("adjust", { action: "adjust", eventId, teamId, points: n, note })) !== null) {
+    if ((await run("adjust", { action: "adjust", eventId, roundId, teamId, points: n, note })) !== null) {
       toast(`${signed(n)} applied`, "info");
       setPoints("");
       setNote("");

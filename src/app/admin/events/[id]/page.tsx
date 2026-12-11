@@ -49,6 +49,14 @@ function EventAdmin() {
     return () => window.removeEventListener("hashchange", read);
   }, []);
 
+  if (connection === "signed-out" || error?.status === 401 || error?.status === 403) {
+    return (
+      <main className="mx-auto max-w-3xl px-4 py-20">
+        <EmptyState title="Admin sign-in required" action={<Link href="/staff" className="text-accent">Sign in again</Link>} />
+      </main>
+    );
+  }
+
   if (error?.status === 404) {
     return (
       <main className="mx-auto max-w-3xl px-4 py-20">

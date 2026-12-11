@@ -5,7 +5,7 @@ import { useMemo } from "react";
 import { DownloadSimple } from "@phosphor-icons/react";
 import { Button, EmptyState, Spinner, TeamSwatch } from "@/components/ui";
 import { ordinal, signed } from "@/lib/client";
-import type { EventResults, ScoreKind } from "@/lib/events";
+import type { EventDetails, EventResults, ScoreKind } from "@/lib/events";
 import type { EventTabProps } from "./context";
 import { downloadCsv, fileSafe, Section, useApiData } from "./shared";
 
@@ -15,7 +15,7 @@ const KIND_LABEL: Record<ScoreKind, string> = {
 const DELETED_ROUND = "deleted";
 
 export function ResultsTab({ event, version, toast }: EventTabProps) {
-  const { data } = useApiData<EventResults>(`/api/admin/events/${event.id}/results`, toast, version);
+  const { data } = useApiData<EventResults & { event: EventDetails }>(`/api/admin/events/${event.id}/results`, toast, version);
 
   const rounds = useMemo(() => {
     const map = new Map<string, { key: string; name: string; position: number }>();
@@ -35,15 +35,15 @@ export function ResultsTab({ event, version, toast }: EventTabProps) {
   const podium = data.teams.slice(0, 3);
 
   const exportCsv = () =>
-    downloadCsv(`${fileSafe(event.name)}_results.csv`, [
+    downloadCsv(`${fileSafe(data.event.name)}_results.csv`, [
       ["Rank", "Team", "Members", ...rounds.map((r) => r.name), "Correct", "Wrong", "Total"],
       ...data.teams.map((t) => [rankOf(t.score), t.name, t.members.join("; "), ...rounds.map((r) => pointsFor(t.id, r.key)), t.correct, t.wrong, t.score]),
     ]);
 
   return (
     <div className="grid gap-10">
-      {event.status !== "ended" ? (
-        <p className="text-sm text-muted">The event is still {event.status === "draft" ? "being set up" : "running"}, so these scores aren&apos;t final.</p>
+      {data.event.status !== "ended" ? (
+        <p className="text-sm text-muted">The event is still {data.event.status === "draft" ? "being set up" : "running"}, so these scores aren&apos;t final.</p>
       ) : null}
 
       <section className="grid gap-3 sm:grid-cols-3 sm:items-end" aria-label="Podium">

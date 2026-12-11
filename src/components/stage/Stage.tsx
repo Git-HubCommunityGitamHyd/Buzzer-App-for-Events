@@ -3,7 +3,7 @@
 // <FitStage> scales it to whatever box it sits in. `still` renders the settled frame with no
 // motion, for previews. Slides cross-fade when the model's key changes; within a slide only
 // the buzz and correct moments animate.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import QRCode from "qrcode";
 import { displayUrl, type Answering, type StageModel, type StageRound, type StageScene, type StageTeam } from "@/lib/stage";
@@ -36,9 +36,10 @@ const sizeFor = (text: string, mid: number, long: number) => (text.length > long
 
 /** Question text size (before the theme's display scale) when it's short. */
 const QUESTION_PX = 74;
+const ANSWER_PX = 62;
 /** Question and option text: full size up to this many characters, then it shrinks as the text grows. */
-const FULL_SIZE_CHARS = { question: 120, option: 60 };
-const MIN_TEXT_PX = { question: 28, option: 20 };
+const FULL_SIZE_CHARS = { question: 120, option: 60, answer: 100 };
+const MIN_TEXT_PX = { question: 28, option: 20, answer: 28 };
 /**
  * Safety net for text near the length limits: if the question area still overflows, everything in
  * it shrinks by this step until it fits, down to this fraction of the length-based size.
@@ -262,7 +263,7 @@ function PromptBody({ prompt, revealed }: { prompt: NonNullable<Extract<StageSce
   const size = shrinkWith(prompt.text.length, QUESTION_PX, FULL_SIZE_CHARS.question, MIN_TEXT_PX.question);
   const heading = <h2 className="disp" style={{ fontSize: `calc(${size}px * var(--dscale) * var(--fit))` }}>{prompt.text}</h2>;
   const box = useRef<HTMLDivElement>(null);
-  const fit = () => {
+  const fit = useCallback(() => {
     const el = box.current;
     if (!el) return;
     // Layout offsets, not scrollHeight: the entrance animation moves children and would count as overflow.
@@ -270,16 +271,18 @@ function PromptBody({ prompt, revealed }: { prompt: NonNullable<Extract<StageSce
     let k = 1;
     el.style.setProperty("--fit", "1");
     while (overflows() && k > MIN_FIT) {
-      k -= FIT_STEP;
+      k = Math.max(MIN_FIT, k - FIT_STEP);
       el.style.setProperty("--fit", String(k));
     }
-  };
-  useLayoutEffect(fit, [prompt, revealed]);
+  }, []);
+  useLayoutEffect(fit);
   useEffect(() => {
-    document.fonts.ready.then(fit);
-  });
+    document.fonts.addEventListener("loadingdone", fit);
+    return () => document.fonts.removeEventListener("loadingdone", fit);
+  }, [fit]);
+  const answerSize = shrinkWith(prompt.answer.length, ANSWER_PX, FULL_SIZE_CHARS.answer, MIN_TEXT_PX.answer);
   const answer = !choice && revealed && prompt.answer ? (
-    <div className="ans disp"><span className="k">✓</span>{prompt.answer}</div>
+    <div className="ans disp" style={{ fontSize: `calc(${answerSize}px * var(--dscale) * var(--fit))` }}><span className="k">✓</span>{prompt.answer}</div>
   ) : null;
   const options = choice ? <Options prompt={prompt} revealed={revealed} picture={prompt.image != null} /> : null;
   if (prompt.image) {

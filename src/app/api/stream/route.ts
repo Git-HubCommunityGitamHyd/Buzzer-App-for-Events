@@ -29,6 +29,10 @@ export async function GET(req: Request) {
       const view = me.role === "team" ? { eventId: me.eventId, teamId: me.teamId } : "staff";
       // A slow connection needs the newest snapshot, not a queue of obsolete ones.
       const unsubscribe = subscribe(view, (json) => {
+        if (json === null) {
+          if (pending === null && (controller.desiredSize ?? 0) > 0) send("event: tick\ndata: {}\n\n");
+          return;
+        }
         const frame = `data: ${json}\n\n`;
         if ((controller.desiredSize ?? 0) > 0) {
           pending = null;

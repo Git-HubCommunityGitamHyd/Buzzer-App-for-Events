@@ -79,7 +79,8 @@ function readSlides() {
     const layout = layoutPath ? (text(layoutPath).match(/<p:cSld name="([^"]*)"/)?.[1] ?? "") : "";
     const boxes = [...xml.matchAll(/<p:sp>([\s\S]*?)<\/p:sp>/g)]
       .map(([, sp]) => [...sp.matchAll(/<a:p>([\s\S]*?)<\/a:p>/g)]
-        .map(([, para]) => decode([...para.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((t) => t[1]).join("")).trim())
+        .flatMap(([, para]) => para.split(/<a:br\b[^>]*\/>|<a:br\b[^>]*>[\s\S]*?<\/a:br>/g)
+          .map((line) => decode([...line.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((t) => t[1]).join("")).trim()))
         .filter(Boolean))
       .filter((lines) => lines.length);
     const pictures = [...xml.matchAll(/<p:pic>([\s\S]*?)<\/p:pic>/g)].map(([, pic]) => {
@@ -108,7 +109,7 @@ function readRounds(slides) {
     }
     const round = rounds.at(-1);
     if (!round) continue;
-    const optionsBox = s.boxes.find(isOptions);
+    const optionsBox = s.boxes.length > 1 ? s.boxes.find(isOptions) : undefined;
     const questionBox = s.boxes.filter((b) => b !== optionsBox).sort((a, b) => b.join(" ").length - a.join(" ").length)[0];
     if (!questionBox) continue;
     round.questions.push({ slide: s.number, text: questionBox.join(" "), options: optionsBox ?? [], picture: s.picture });
@@ -117,15 +118,31 @@ function readRounds(slides) {
 }
 
 /** Correct option numbers from the answer key: rounds[r][q] = 1-based option, or the answer text. */
-function readKey(md) {
-  const rounds = [];
+function readKey(md, problems) {
+  const rounds = new Map();
+  let current = null;
   for (const line of md.split("\n")) {
-    if (/^#{2,}\s*Round\b/i.test(line)) rounds.push([]);
+    if (/^#{2,}\s*Round\b/i.test(line)) {
+      const number = Number(line.match(/^#{2,}\s*Round\s+(\d+)\b/i)?.[1]);
+      if (!Number.isSafeInteger(number) || number < 1 || rounds.has(number)) {
+        problems.push(`Invalid or duplicate answer-key heading: ${line.trim()}`);
+        current = null;
+      } else {
+        current = new Map();
+        rounds.set(number, current);
+      }
+      continue;
+    }
     const m = line.match(/^\s*(\d+)\.\s*(.*?)\s*(?:→|->)\s*\*\*(.*?)\*\*/);
-    if (!m || !rounds.length) continue;
+    if (!m || !current) continue;
+    const number = Number(m[1]);
+    if (!Number.isSafeInteger(number) || number < 1 || current.has(number)) {
+      problems.push(`Invalid or duplicate question number in the answer key: ${line.trim()}`);
+      continue;
+    }
     const option = m[3].match(/\bOption\s+(\d+)\b/i);
     const answer = option ? m[3].match(/\bOption\s+\d+\s*\)?\s*:\s*(.*)$/i)?.[1] ?? "" : m[3];
-    rounds.at(-1)[Number(m[1]) - 1] = { question: m[2], option: option ? Number(option[1]) : null, answer };
+    current.set(number, { question: m[2], option: option ? Number(option[1]) : null, answer });
   }
   return rounds;
 }
@@ -138,19 +155,24 @@ const sameQuestion = (fromKey, fromDeck) => {
 };
 
 const rounds = readRounds(readSlides());
-const key = values.key ? readKey(await readFile(values.key, "utf8")) : [];
 const problems = [];
+const key = values.key ? readKey(await readFile(values.key, "utf8"), problems) : new Map();
 const warnings = [];
 const optionText = (s) => s.trim().toLowerCase().replace(/\s+/g, " ");
 
 if (!rounds.length) problems.push("No rounds were found in the deck.");
-if (key.length > rounds.length) problems.push("The answer key has more rounds than the deck.");
+for (const [number, answers] of key) {
+  const round = rounds[number - 1];
+  if (!round) problems.push(`The answer key refers to round ${number}, which isn't in the deck.`);
+  else if ([...answers.keys()].some((q) => q > round.questions.length)) {
+    problems.push(`The answer key refers to a question outside round ${number}.`);
+  }
+}
 for (const [r, round] of rounds.entries()) {
   if (!round.questions.length) problems.push(`Round ${r + 1} has no questions.`);
-  if (key[r]?.length > round.questions.length) problems.push(`Round ${r + 1} has more answers in the key than questions in the deck.`);
   console.log(`\nRound ${r + 1}: ${round.name} (${round.questions.length} questions)`);
   for (const [i, q] of round.questions.entries()) {
-    const k = key[r]?.[i];
+    const k = key.get(r + 1)?.get(i + 1);
     if (k && !sameQuestion(k.question, q.text)) problems.push(`R${r + 1} Q${i + 1} (slide ${q.slide}): key says "${k.question}", deck says "${q.text}"`);
     if (q.options.length) {
       const index = k?.option == null ? q.options.findIndex((o) => k && optionText(o) === optionText(k.answer)) : k.option - 1;
@@ -213,10 +235,12 @@ for (const round of rounds) {
   }
   prepared.push(prompts);
 }
+await call(`/api/admin/events/${values.event}/rounds`, {
+  rounds: prepared.map((prompts, i) => ({ id: eventRounds[i].id, prompts, revision: eventRounds[i].promptRevision })),
+}, { method: "PUT" });
 for (const [r, prompts] of prepared.entries()) {
   const round = rounds[r];
   const target = eventRounds[r];
-  await call(`/api/admin/rounds/${target.id}/prompts`, { prompts }, { method: "PUT" });
   const note = normal(target.name) === normal(round.name) ? "" : ` (deck calls it "${round.name}")`;
   console.log(`Saved ${prompts.length} questions to "${target.name}"${note}.`);
 }

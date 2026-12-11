@@ -96,6 +96,7 @@ export function RoundsTab({ event, live, version, toast, confirm }: EventTabProp
             key={questionsFor.id}
             roundId={questionsFor.id}
             initial={questionsFor.prompts}
+            revision={questionsFor.promptRevision}
             onDirtyChange={(dirty) => { questionsDirty.current = dirty; }}
             onSaved={() => { setQuestionsFor(null); reload(); toast("Questions saved", "info"); }}
           />

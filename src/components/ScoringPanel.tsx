@@ -36,21 +36,20 @@ export function ScoringPanel({
 }) {
   const info = answeringInfo(snapshot);
   const q = snapshot.question;
-  const lastScored = q?.buzzes.findLast((b) => b.result);
+  const lastCallId = snapshot.staff?.lastCallId;
 
   const mark = async (result: "correct" | "wrong") => {
-    if (!info) return;
-    const ok = await run("mark", { action: "mark", buzzId: info.buzz.id, result });
-    if (ok) {
+    if (!q || !info) return;
+    const saved = await run<{ points: number }>("mark", { action: "mark", buzzId: info.buzz.id, attempt: q.attempt, result });
+    if (saved) {
       playCue(result);
-      const pts = result === "correct" ? info.correct : info.wrong;
-      onScored?.(`${info.team?.name ?? "Team"}: ${result === "correct" ? "correct" : "wrong"}, ${signed(pts)}`);
+      onScored?.(`${info.team?.name ?? "Team"}: ${result === "correct" ? "correct" : "wrong"}, ${signed(saved.points)}`);
     }
   };
 
   const undo = async () => {
-    if (!q || !lastScored) return;
-    const ok = await run("undo", { action: "undo", questionId: q.id, buzzId: lastScored.id });
+    if (!q || !lastCallId) return;
+    const ok = await run("undo", { action: "undo", questionId: q.id, callId: lastCallId });
     if (ok) onScored?.("Last call undone");
   };
 
@@ -88,7 +87,7 @@ export function ScoringPanel({
           {info ? <span className="tnum font-mono text-sm opacity-80">{signed(info.correct)}</span> : null}
         </button>
       </div>
-      <Button variant="ghost" size="sm" onClick={undo} disabled={!lastScored} busy={busy === "undo"} className="justify-self-center">
+      <Button variant="ghost" size="sm" onClick={undo} disabled={!lastCallId || !!busy} busy={busy === "undo"} className="justify-self-center">
         <ArrowCounterClockwise size={16} /> Undo last call
       </Button>
     </div>

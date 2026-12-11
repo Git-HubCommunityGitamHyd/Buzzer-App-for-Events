@@ -5,7 +5,7 @@ import { hashPassword, requireRole } from "@/lib/auth";
 import { HttpError, tx } from "@/lib/db";
 import { listTeams } from "@/lib/events";
 import { rethrowTeamConflict, TeamFields } from "@/lib/schemas";
-import { TEAM_COLORS } from "@/lib/types";
+import { GENERATED_PASSWORD_BYTES, TEAM_COLORS } from "@/lib/types";
 
 export async function GET(_req: Request, ctx: RouteContext<"/api/admin/events/[id]/teams">) {
   return handle(async () => {
@@ -14,7 +14,6 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/admin/events/[i
   }, { write: false });
 }
 
-const GENERATED_PASSWORD_BYTES = 9;
 const MAX_TEAMS_PER_REQUEST = 100;
 
 function generatePassword() {

@@ -60,7 +60,7 @@ export type GameSnapshot = {
     id: string;
     number: number;
     status: QuestionStatus;
-    /** Identifies the current buzzer attempt, including resets of the same question. */
+    /** Identifies the current attempt. Reopening, resetting and undoing can start a new one. */
     attempt: string | null;
     buzzes: Buzz[];
     /** The answer is visible on the stage. */
@@ -79,6 +79,10 @@ export type GameSnapshot = {
     prompt: PreparedQuestion | null;
     /** How many prepared questions the current round has. */
     promptCount: number;
+    /** Identifies the latest call still attached to a buzz on this attempt. */
+    lastCallId: string | null;
+    /** Includes points retained by a previous reset of the same question. */
+    hasScoring: boolean;
     /** The event that just ended, for the podium on the stage. Set only while no event is open. */
     finale: Finale | null;
   } | null;
@@ -123,6 +127,8 @@ export const BUZZER_SOUNDS = [
   { id: "drum", label: "Drum hit" },
   { id: "silent", label: "Silent" },
 ] as const;
+
+export const GENERATED_PASSWORD_BYTES = 9;
 
 export const TEAM_COLORS = [
   "#3fb950", "#58a6ff", "#f778ba", "#d29922", "#a371f7",

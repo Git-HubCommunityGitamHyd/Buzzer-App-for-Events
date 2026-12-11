@@ -17,6 +17,7 @@ import { StaffGate } from "@/components/StaffGate";
 import { Button, buttonClass, ConnectionBadge, EmptyState, Spinner, TeamSwatch, useConfirm, useToast } from "@/components/ui";
 import { useAction } from "@/hooks/useAction";
 import { useGame } from "@/hooks/useGame";
+import { signed } from "@/lib/client";
 import { playBuzzer, unlockAudio } from "@/lib/sounds";
 import type { GameSnapshot, Me, PreparedQuestion, StageView } from "@/lib/types";
 
@@ -42,12 +43,13 @@ function Host({ me }: { me: Me }) {
   const event = snapshot?.event;
 
   const next = () => event?.status === "live" && event.round && run("next", {
-    action: "next", eventId: event.id, roundId: event.round.id, questionId: q?.id ?? null, open: autoOpen,
+    action: "next", eventId: event.id, roundId: event.round.id, questionId: q?.id ?? null, attempt: q?.attempt ?? null, open: autoOpen,
   });
-  const toggleLock = () => q && q.status !== "closed" && run("status", { action: "status", questionId: q.id, status: q.status === "open" ? "locked" : "open" });
+  const toggleLock = () => q && q.status !== "closed" && run("status", { action: "status", questionId: q.id, attempt: q.attempt, status: q.status === "open" ? "locked" : "open" });
   const reset = async () => {
     if (!q) return;
-    const scored = q.buzzes.some((b) => b.result);
+    const lastCallId = snapshot?.staff?.lastCallId ?? null;
+    const scored = snapshot?.staff?.hasScoring;
     const choice = await confirm.ask({
       title: `Reset buzzers for question ${q.number}?`,
       body: scored
@@ -57,9 +59,9 @@ function Host({ me }: { me: Me }) {
         ? [{ id: "keep", label: "Keep points", variant: "secondary" }, { id: "undo", label: "Remove points", variant: "danger" }]
         : [{ id: "keep", label: "Reset" }],
     });
-    if (choice) await run("reset", { action: "reset", questionId: q.id, attempt: q.attempt, undoPoints: choice === "undo" });
+    if (choice) await run("reset", { action: "reset", questionId: q.id, attempt: q.attempt, lastCallId, undoPoints: choice === "undo" });
   };
-  const reveal = () => q && snapshot?.staff?.prompt && run("reveal", { action: "reveal", questionId: q.id, revealed: !q.revealed });
+  const reveal = () => q && snapshot?.staff?.prompt && run("reveal", { action: "reveal", questionId: q.id, attempt: q.attempt, revealed: !q.revealed });
   const setStage = (view: StageView) => event?.status === "live" && run("stage", { action: "stage", eventId: event.id, view });
   const toggleBoard = () => setStage(event?.stageView === "board" ? "live" : "board");
   const end = async () => {
@@ -118,7 +120,9 @@ function Host({ me }: { me: Me }) {
       </header>
 
       {!snapshot ? (
-        <div className="grid flex-1 place-items-center"><Spinner /></div>
+        <div className="grid flex-1 place-items-center">
+          {connection === "signed-out" ? <Link href="/staff" className="text-accent">Sign in again</Link> : <Spinner />}
+        </div>
       ) : !event ? (
         <NoEvent isAdmin={me.role === "admin"} />
       ) : (
@@ -145,7 +149,7 @@ function Host({ me }: { me: Me }) {
                     <ArrowClockwise size={18} /> Reset <Kbd>R</Kbd>
                   </Button>
                   {q && q.status !== "closed" ? (
-                    <Button size="lg" variant="ghost" onClick={() => run("status", { action: "status", questionId: q.id, status: "closed" })}>
+                    <Button size="lg" variant="ghost" onClick={() => run("status", { action: "status", questionId: q.id, attempt: q.attempt, status: "closed" })}>
                       Close question
                     </Button>
                   ) : null}
@@ -206,19 +210,19 @@ function Kbd({ children }: { children: string }) {
 
 /** Plays the first buzzer's chosen sound once per question. */
 function useFirstBuzzSound(snapshot: GameSnapshot | null, enabled: boolean) {
-  const played = useRef<string | null>(null);
+  const played = useRef<string | null | undefined>(undefined);
   const q = snapshot?.question;
   const first = q?.buzzes[0];
   useEffect(() => {
-    if (!q || !first) return;
-    const key = `${q.id}:${first.id}`;
+    if (!snapshot) return;
+    const key = q && first ? `${q.id}:${first.id}` : null;
     if (played.current === key) return;
-    const isFirstRender = played.current === null;
+    const isFirstRender = played.current === undefined;
     played.current = key;
-    if (!enabled || isFirstRender) return;
-    const team = snapshot?.teams.find((t) => t.id === first.teamId);
+    if (!enabled || isFirstRender || !first) return;
+    const team = snapshot.teams.find((t) => t.id === first.teamId);
     playBuzzer(team?.sound ?? "classic");
-  }, [q, first, enabled, snapshot?.teams]);
+  }, [q, first, enabled, snapshot]);
 }
 
 function NoEvent({ isAdmin }: { isAdmin: boolean }) {
@@ -303,8 +307,9 @@ function PromptCard({
 }
 
 function RoundBar({ snapshot, run, busy }: { snapshot: GameSnapshot; run: Run; busy: string | null }) {
-  const round = snapshot.event?.round;
-  const current = round?.id;
+  const event = snapshot.event;
+  const round = event?.round;
+  const current = round?.id ?? null;
   const q = snapshot.question;
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -313,7 +318,9 @@ function RoundBar({ snapshot, run, busy }: { snapshot: GameSnapshot; run: Run; b
           <button
             key={r.id}
             disabled={!!busy}
-            onClick={() => r.id !== current && run("round", { action: "round", roundId: r.id })}
+            onClick={() => event && r.id !== current && run("round", {
+              action: "round", eventId: event.id, fromRoundId: current, questionId: q?.id ?? null, roundId: r.id,
+            })}
             className={`h-10 rounded-xl px-4 text-sm font-medium transition-[background-color,color,scale] duration-150 active:scale-[0.96] ${
               r.id === current ? "bg-surface-2 text-fg shadow-[0_0_0_1px_rgb(255_255_255/0.08)]" : "text-muted hover:text-fg"
             }`}
@@ -324,7 +331,7 @@ function RoundBar({ snapshot, run, busy }: { snapshot: GameSnapshot; run: Run; b
       </div>
       {round ? (
         <p className="tnum font-mono text-sm text-muted">
-          +{round.correctPoints} / {round.wrongPoints} / steal +{round.stealPoints}
+          {signed(round.correctPoints)} / {signed(round.wrongPoints)} / steal {signed(round.stealPoints)}
           {snapshot.staff?.promptCount ? ` · ${snapshot.staff.promptCount} ${snapshot.staff.promptCount === 1 ? "question" : "questions"} prepared` : ""}
         </p>
       ) : (

@@ -14,6 +14,9 @@ export type Round = {
 
 export type EventStatus = "draft" | "open" | "live" | "ended";
 export type QuestionStatus = "locked" | "open" | "closed";
+/** What the projector shows: the game as it happens, or an overview slide the host put up. */
+export type StageView = "live" | "rounds" | "board";
+export const STAGE_VIEWS = ["live", "rounds", "board"] as const satisfies readonly StageView[];
 export type BuzzResult = "correct" | "wrong" | null;
 
 export type Buzz = {
@@ -48,13 +51,20 @@ export type GameSnapshot = {
     name: string;
     status: Exclude<EventStatus, "draft" | "ended">;
     showLeaderboard: boolean;
+    tagline: string;
+    theme: string;
+    stageView: StageView;
     round: Round | null;
   } | null;
   question: {
     id: string;
     number: number;
     status: QuestionStatus;
+    /** Identifies the current buzzer attempt, including resets of the same question. */
+    attempt: string | null;
     buzzes: Buzz[];
+    /** The answer is visible on the stage. */
+    revealed: boolean;
     /** Buzz id of the team that should answer now, if any. */
     answeringBuzzId: string | null;
   } | null;
@@ -69,18 +79,30 @@ export type GameSnapshot = {
     prompt: PreparedQuestion | null;
     /** How many prepared questions the current round has. */
     promptCount: number;
+    /** The event that just ended, for the podium on the stage. Set only while no event is open. */
+    finale: Finale | null;
   } | null;
+};
+
+export type Finale = {
+  id: string;
+  name: string;
+  tagline: string;
+  theme: string;
+  /** Sorted by score (desc). */
+  teams: { id: string; name: string; color: string; members: string[]; score: number }[];
 };
 
 /**
  * A question the admin wrote ahead of time. With `options` it's multiple choice and
- * `answer` is the correct option's text; without, `answer` is the expected answer.
+ * `answer` is the correct option's text; without, `answer` is the expected answer. `image` is
+ * the id of an uploaded picture (served at /api/images/{id}), such as a code screenshot.
  */
-export type PreparedQuestion = { text: string; answer: string; options: string[] };
+export type PreparedQuestion = { text: string; answer: string; options: string[]; image: string | null };
 
 /** Limits for multiple-choice questions. */
 export const MIN_OPTIONS = 2;
-export const MAX_OPTIONS = 6;
+export const MAX_OPTIONS = 8;
 
 export type Me = { role: Role; teamId?: string; teamName?: string; eventId?: string };
 

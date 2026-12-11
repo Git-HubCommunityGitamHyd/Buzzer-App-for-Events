@@ -2,6 +2,7 @@
 import "server-only";
 import { z } from "zod";
 import { HttpError, isUniqueViolation } from "./db";
+import { THEME_IDS } from "./themes";
 import { MAX_OPTIONS, MIN_OPTIONS } from "./types";
 
 export const TeamFields = {
@@ -27,13 +28,19 @@ export const EventFields = {
   eventDate: z.string().trim().max(60),
   venue: z.string().trim().max(80),
   showLeaderboard: z.boolean(),
+  theme: z.enum(THEME_IDS, "Pick a theme from the list."),
 };
+
+/** Uploaded pictures are addressed by the SHA-256 of their bytes. */
+export const ImageId = z.string().regex(/^[0-9a-f]{64}$/, "Unknown picture.");
+export const BuzzAttempt = z.string().max(24).regex(/^\d+(?:\.\d+)?$/).nullable();
 
 export const PromptFields = z
   .object({
     text: z.string().trim().min(1, "Question text can't be empty.").max(2000),
     answer: z.string().trim().max(500).default(""),
-    options: z.array(z.string().trim().min(1, "Options can't be empty.").max(200)).max(MAX_OPTIONS).default([]),
+    options: z.array(z.string().trim().min(1, "Options can't be empty.").max(200)).max(MAX_OPTIONS, `Up to ${MAX_OPTIONS} options per question.`).default([]),
+    image: ImageId.nullable().default(null),
   })
   .refine((p) => p.options.length === 0 || p.options.length >= MIN_OPTIONS, `Multiple choice needs at least ${MIN_OPTIONS} options.`)
   .refine((p) => new Set(p.options.map((o) => o.toLowerCase())).size === p.options.length, "Options must be different from each other.")

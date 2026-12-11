@@ -15,6 +15,7 @@ export async function GET(req: Request) {
 
   const encoder = new TextEncoder();
   let cleanup = () => {};
+  let pending: string | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -26,7 +27,14 @@ export async function GET(req: Request) {
       if (me.teamId) void heartbeat(me.teamId).catch(() => {});
 
       const view = me.role === "team" ? { eventId: me.eventId, teamId: me.teamId } : "staff";
-      const unsubscribe = subscribe(view, (json) => send(`data: ${json}\n\n`));
+      // A slow connection needs the newest snapshot, not a queue of obsolete ones.
+      const unsubscribe = subscribe(view, (json) => {
+        const frame = `data: ${json}\n\n`;
+        if ((controller.desiredSize ?? 0) > 0) {
+          pending = null;
+          send(frame);
+        } else pending = frame;
+      });
       let checkingSession = false;
       const keepalive = setInterval(async () => {
         if (checkingSession || closed) return;
@@ -34,7 +42,7 @@ export async function GET(req: Request) {
         try {
           if (!(await readSession())) return cleanup();
           if (closed) return;
-          send(": ping\n\n");
+          if ((controller.desiredSize ?? 0) > 0) send(": ping\n\n");
           if (me.teamId) await heartbeat(me.teamId);
         } catch {
           cleanup();
@@ -47,6 +55,7 @@ export async function GET(req: Request) {
       cleanup = () => {
         if (closed) return;
         closed = true;
+        pending = null;
         clearInterval(keepalive);
         clearTimeout(end);
         unsubscribe();
@@ -54,6 +63,11 @@ export async function GET(req: Request) {
       };
       req.signal.addEventListener("abort", () => cleanup());
       if (req.signal.aborted) cleanup();
+    },
+    pull(controller) {
+      if (pending === null) return;
+      controller.enqueue(encoder.encode(pending));
+      pending = null;
     },
     cancel() {
       cleanup();
@@ -63,7 +77,7 @@ export async function GET(req: Request) {
   return new Response(stream, {
     headers: {
       "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
+      "Cache-Control": "private, no-store, no-transform",
       Connection: "keep-alive",
       "X-Accel-Buffering": "no",
     },

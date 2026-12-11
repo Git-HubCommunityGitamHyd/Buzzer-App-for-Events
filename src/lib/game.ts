@@ -4,10 +4,12 @@
 import "server-only";
 import type { PoolClient } from "pg";
 import { db, HttpError, isUniqueViolation, tx } from "./db";
-import type { Buzz, GameSnapshot, PreparedQuestion, QuestionStatus, Round } from "./types";
+import type { Buzz, Finale, GameSnapshot, PreparedQuestion, QuestionStatus, Round, StageView } from "./types";
 
 /** A team counts as online if one of its devices checked in within this window. */
 export const ONLINE_WINDOW_SECONDS = 25;
+/** How long after an event ends the stage keeps showing its podium. */
+export const FINALE_HOURS = 6;
 
 export type RoundRow = {
   id: string; name: string; position: number;
@@ -54,12 +56,16 @@ export function teamView(snap: GameSnapshot, eventId: string | undefined, teamId
   };
 }
 
-export async function buildSnapshot(): Promise<{ team: GameSnapshot; staff: GameSnapshot }> {
-  const pool = db();
-  const [state, active] = await Promise.all([
-    pool.query("select version, org_name from app_state where id = 1"),
-    pool.query("select id, name, status, show_leaderboard, current_round_id from events where status in ('open','live') limit 1"),
-  ]);
+export function buildSnapshot(): Promise<{ team: GameSnapshot; staff: GameSnapshot }> {
+  return tx(readSnapshot, { readOnly: true });
+}
+
+async function readSnapshot(c: PoolClient) {
+  const state = await c.query("select version, org_name from app_state where id = 1");
+  const active = await c.query(
+    `select id, name, tagline, theme, stage_view, status, show_leaderboard, current_round_id
+       from events where status in ('open','live') limit 1`,
+  );
   const base: GameSnapshot = {
     version: Number(state.rows[0].version),
     orgName: state.rows[0].org_name,
@@ -70,26 +76,28 @@ export async function buildSnapshot(): Promise<{ team: GameSnapshot; staff: Game
     staff: null,
   };
   const e = active.rows[0];
-  if (!e) return { team: base, staff: { ...base, staff: { prompt: null, promptCount: 0 } } };
+  if (!e) return { team: base, staff: { ...base, staff: { prompt: null, promptCount: 0, finale: await recentFinale(c) } } };
 
-  const [rounds, teams, question] = await Promise.all([
-    pool.query<RoundRow>("select * from rounds where event_id = $1 order by position, created_at", [e.id]),
-    pool.query(
-      `select t.id, t.name, t.color, t.sound,
-              t.first_seen is not null as "checkedIn",
-              coalesce(t.last_seen > now() - make_interval(secs => $2), false) as online,
-              coalesce((select sum(points) from score_events s where s.team_id = t.id), 0)::int as score
-         from teams t where t.event_id = $1
-        order by score desc, t.created_at`,
-      [e.id, ONLINE_WINDOW_SECONDS],
-    ),
-    pool.query("select id, round_id, number, status from questions where event_id = $1 order by created_at desc limit 1", [e.id]),
-  ]);
+  const rounds = await c.query<RoundRow>("select * from rounds where event_id = $1 order by position, created_at", [e.id]);
+  const teams = await c.query(
+    `select t.id, t.name, t.color, t.sound,
+            t.first_seen is not null as "checkedIn",
+            coalesce(t.last_seen > now() - make_interval(secs => $2), false) as online,
+            coalesce((select sum(points) from score_events s where s.team_id = t.id), 0)::int as score
+       from teams t where t.event_id = $1
+      order by score desc, t.created_at`,
+    [e.id, ONLINE_WINDOW_SECONDS],
+  );
+  const question = await c.query(
+    "select id, round_id, number, status, revealed, extract(epoch from opened_at)::text as attempt from questions where event_id = $1 order by created_at desc limit 1",
+    [e.id],
+  );
   const roundList = rounds.rows.map(toRound);
   const snapshot: GameSnapshot = {
     ...base,
     event: {
       id: e.id, name: e.name, status: e.status, showLeaderboard: e.show_leaderboard,
+      tagline: e.tagline, theme: e.theme, stageView: e.stage_view,
       round: roundList.find((r) => r.id === e.current_round_id) ?? null,
     },
     teams: teams.rows,
@@ -99,7 +107,7 @@ export async function buildSnapshot(): Promise<{ team: GameSnapshot; staff: Game
   const latest = question.rows[0];
   const q = e.current_round_id && latest?.round_id === e.current_round_id ? latest : undefined;
   if (q) {
-    const buzzes = await pool.query<BuzzRow & { points: number | null }>(
+    const buzzes = await c.query<BuzzRow & { points: number | null }>(
       `select id, team_id, result,
               (select s.points from score_events s where s.question_id = b.question_id and s.buzz_id = b.id
                 order by s.created_at desc limit 1) as points,
@@ -109,7 +117,7 @@ export async function buildSnapshot(): Promise<{ team: GameSnapshot; staff: Game
     );
     const list: Buzz[] = buzzes.rows.map((b) => ({ id: b.id, teamId: b.team_id, gapMs: b.gap_ms, result: b.result, points: b.points }));
     snapshot.question = {
-      id: q.id, number: q.number, status: q.status, buzzes: list,
+      id: q.id, number: q.number, status: q.status, attempt: q.attempt, buzzes: list, revealed: q.revealed,
       answeringBuzzId: answeringBuzz(buzzes.rows, q.status)?.id ?? null,
     };
   }
@@ -120,9 +128,9 @@ export async function buildSnapshot(): Promise<{ team: GameSnapshot; staff: Game
   let promptCount = 0;
   if (roundId) {
     const number = q?.number;
-    const { rows } = await pool.query(
+    const { rows } = await c.query(
       `select (select count(*) from prompts where round_id = $1)::int as n,
-              (select json_build_object('text', text, 'answer', answer, 'options', options) from prompts
+              (select json_build_object('text', text, 'answer', answer, 'options', options, 'image', image_id) from prompts
                 where round_id = $1 order by position offset $2 limit 1) as prompt`,
       [roundId, Math.max(0, (number ?? 1) - 1)],
     );
@@ -132,8 +140,27 @@ export async function buildSnapshot(): Promise<{ team: GameSnapshot; staff: Game
 
   return {
     team: { ...snapshot, staff: null },
-    staff: { ...snapshot, staff: { prompt, promptCount } },
+    staff: { ...snapshot, staff: { prompt, promptCount, finale: null } },
   };
+}
+
+/** The most recently ended event, if it ended within FINALE_HOURS, with its final standings. */
+async function recentFinale(c: PoolClient): Promise<Finale | null> {
+  const { rows: [e] } = await c.query(
+    `select id, name, tagline, theme from events
+      where status = 'ended' and ended_at > now() - make_interval(hours => $1)
+      order by ended_at desc limit 1`,
+    [FINALE_HOURS],
+  );
+  if (!e) return null;
+  const { rows: teams } = await c.query(
+    `select t.id, t.name, t.color, t.members,
+            coalesce((select sum(points) from score_events s where s.team_id = t.id), 0)::int as score
+       from teams t where t.event_id = $1
+      order by score desc, t.created_at`,
+    [e.id],
+  );
+  return { id: e.id, name: e.name, tagline: e.tagline, theme: e.theme, teams };
 }
 
 // ---------- helpers used inside transactions ----------
@@ -151,10 +178,10 @@ async function lockActiveEvent(c: PoolClient, eventId?: string): Promise<ActiveE
 
 async function lockCurrentQuestion(c: PoolClient, eventId: string) {
   const { rows } = await c.query(
-    "select id, round_id, number, status from questions where event_id = $1 order by created_at desc limit 1 for update",
+    "select id, round_id, number, status, extract(epoch from opened_at)::text as attempt from questions where event_id = $1 order by created_at desc limit 1 for update",
     [eventId],
   );
-  return rows[0] as { id: string; round_id: string | null; number: number; status: QuestionStatus } | undefined;
+  return rows[0] as { id: string; round_id: string | null; number: number; status: QuestionStatus; attempt: string | null } | undefined;
 }
 
 async function requireLiveQuestion(c: PoolClient, questionId?: string) {
@@ -238,7 +265,7 @@ export async function setRound(roundId: string) {
     const r = await c.query("select 1 from rounds where id = $1 and event_id = $2", [roundId, e.id]);
     if (!r.rowCount) throw new HttpError(404, "That round isn't part of this event.");
     if (roundId === e.current_round_id) return;
-    await c.query("update events set current_round_id = $2 where id = $1", [e.id, roundId]);
+    await c.query("update events set current_round_id = $2, stage_view = 'live' where id = $1", [e.id, roundId]);
     // Close the previous round's question so numbering restarts cleanly in the new round.
     await c.query("update questions set status = 'closed' where event_id = $1 and status <> 'closed'", [e.id]);
   });
@@ -246,19 +273,25 @@ export async function setRound(roundId: string) {
 
 // ---------- question flow (host) ----------
 
-export async function nextQuestion(eventId: string, openBuzzers: boolean) {
+export async function nextQuestion(eventId: string, roundId: string, questionId: string | null, openBuzzers: boolean) {
   return tx(async (c) => {
     const e = await lockActiveEvent(c, eventId);
     if (e.status !== "live") throw new HttpError(409, "Go live before starting questions.");
-    if (!e.current_round_id) throw new HttpError(409, "Pick a round first.");
+    if (e.current_round_id !== roundId) throw new HttpError(409, "The round has changed. Try again.");
+    const q = await lockCurrentQuestion(c, e.id);
+    if ((q?.round_id === roundId ? q.id : null) !== questionId) {
+      throw new HttpError(409, "The question has changed. Try again.");
+    }
     await c.query("update questions set status = 'closed' where event_id = $1 and status <> 'closed'", [e.id]);
+    // A new question always puts the stage back on the game.
+    await c.query("update events set stage_view = 'live' where id = $1", [e.id]);
     const { rows } = await c.query(
       "select coalesce(max(number), 0) + 1 as n from questions where event_id = $1 and round_id = $2",
       [e.id, e.current_round_id],
     );
     await c.query(
       `insert into questions (event_id, round_id, number, status, opened_at)
-       values ($1, $2, $3, $4, case when $4 = 'open' then now() end)`,
+       values ($1, $2, $3, $4, case when $4 = 'open' then clock_timestamp() end)`,
       [e.id, e.current_round_id, rows[0].n, openBuzzers ? "open" : "locked"],
     );
   });
@@ -273,19 +306,37 @@ export async function setQuestionStatus(status: QuestionStatus, questionId: stri
       if (rowCount) throw new HttpError(409, "This question was answered correctly. Undo that call first, or start the next question.");
     }
     await c.query(
-      "update questions set status = $2, opened_at = case when $2 = 'open' then coalesce(opened_at, now()) else opened_at end where id = $1",
+      "update questions set status = $2, opened_at = case when $2 = 'open' then coalesce(opened_at, clock_timestamp()) else opened_at end where id = $1",
       [q.id, status],
     );
   });
 }
 
 /** Clears every buzz on the current question and reopens it. Optionally removes points scored on it. */
-export async function resetQuestion(undoPoints: boolean, questionId: string) {
+export async function resetQuestion(undoPoints: boolean, questionId: string, attempt: string | null) {
   return tx(async (c) => {
     const { q } = await requireLiveQuestion(c, questionId);
+    if (q.attempt !== attempt) throw new HttpError(409, "The buzzers have already changed. Try again.");
     if (undoPoints) await c.query("delete from score_events where question_id = $1 and kind <> 'adjust'", [q.id]);
     await c.query("delete from buzzes where question_id = $1", [q.id]);
-    await c.query("update questions set status = 'open', opened_at = now() where id = $1", [q.id]);
+    await c.query("update questions set status = 'open', opened_at = clock_timestamp(), revealed = false where id = $1", [q.id]);
+  });
+}
+
+/** Shows or hides the answer of the current question on the stage. */
+export async function revealAnswer(questionId: string, revealed: boolean) {
+  return tx(async (c) => {
+    const { q } = await requireLiveQuestion(c, questionId);
+    await c.query("update questions set revealed = $2 where id = $1", [q.id, revealed]);
+  });
+}
+
+/** Puts an overview slide (rounds, leaderboard) on the stage, or goes back to the game. */
+export async function setStageView(eventId: string, view: StageView) {
+  return tx(async (c) => {
+    const e = await lockActiveEvent(c, eventId);
+    if (e.status !== "live") throw new HttpError(409, "Go live before changing the stage.");
+    await c.query("update events set stage_view = $2 where id = $1", [e.id, view]);
   });
 }
 
@@ -317,7 +368,7 @@ export async function markAnswer(buzzId: string, result: "correct" | "wrong") {
     );
 
     if (result === "correct") {
-      await c.query("update questions set status = 'closed' where id = $1", [q.id]);
+      await c.query("update questions set status = 'closed', revealed = true where id = $1", [q.id]);
       return;
     }
     // Every team that has signed in has buzzed and nobody is left to answer: close it.
@@ -334,19 +385,22 @@ export async function markAnswer(buzzId: string, result: "correct" | "wrong") {
 }
 
 /** Reverts the most recent correct/wrong call on the current question. */
-export async function undoLastMark(questionId: string) {
+export async function undoLastMark(questionId: string, buzzId: string) {
   return tx(async (c) => {
     const { q } = await requireLiveQuestion(c, questionId);
     const { rows } = await c.query(
-      `select id, buzz_id from score_events
+      `select id, buzz_id, kind from score_events
         where question_id = $1 and buzz_id is not null and kind <> 'adjust'
         order by created_at desc limit 1`,
       [q.id],
     );
-    if (!rows[0]) throw new HttpError(409, "Nothing to undo on this question.");
+    if (rows[0]?.buzz_id !== buzzId) throw new HttpError(409, "The last call has changed. Try again.");
     await c.query("delete from score_events where id = $1", [rows[0].id]);
     await c.query("update buzzes set result = null where id = $1", [rows[0].buzz_id]);
-    await c.query("update questions set status = 'open' where id = $1 and status = 'closed'", [q.id]);
+    await c.query(
+      "update questions set status = 'open', revealed = revealed and not $2 where id = $1 and status = 'closed'",
+      [q.id, ["correct", "steal_correct"].includes(rows[0].kind)],
+    );
   });
 }
 
@@ -381,7 +435,7 @@ export type BuzzOutcome =
  * Records a buzz. `questionId` is the question the team's screen showed, so a buzz sent
  * just before the host moved on can't land on the next question.
  */
-export async function buzz(teamId: string, questionId: string): Promise<BuzzOutcome> {
+export async function buzz(teamId: string, questionId: string, attempt: string | null): Promise<BuzzOutcome> {
   return tx(async (c) => {
     const { rows: [e] } = await c.query<ActiveEvent>(
       `select e.id, e.status, e.current_round_id from teams t join events e on e.id = t.event_id
@@ -390,7 +444,7 @@ export async function buzz(teamId: string, questionId: string): Promise<BuzzOutc
     );
     if (!e || e.status !== "live") return { ok: false, reason: "not-live" };
     const q = await lockCurrentQuestion(c, e.id);
-    if (q?.id !== questionId || !e.current_round_id || q.round_id !== e.current_round_id) {
+    if (q?.id !== questionId || q.attempt !== attempt || !e.current_round_id || q.round_id !== e.current_round_id) {
       return { ok: false, reason: "stale" };
     }
     const existing = await c.query("select 1 from buzzes where question_id = $1 and team_id = $2", [questionId, teamId]);

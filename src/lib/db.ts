@@ -22,12 +22,14 @@ export function db(): Pool {
 }
 
 /** Run `fn` in a transaction; every write bumps app_state.version so live screens refresh. */
-export async function tx<T>(fn: (c: PoolClient) => Promise<T>, { shouldBump = () => true }: { shouldBump?: (result: T) => boolean } = {}): Promise<T> {
+export async function tx<T>(fn: (c: PoolClient) => Promise<T>, {
+  shouldBump = () => true, readOnly = false,
+}: { shouldBump?: (result: T) => boolean; readOnly?: boolean } = {}): Promise<T> {
   const client = await db().connect();
   try {
-    await client.query("begin");
+    await client.query(readOnly ? "begin isolation level repeatable read read only" : "begin");
     const result = await fn(client);
-    if (shouldBump(result)) await client.query("update app_state set version = version + 1 where id = 1");
+    if (!readOnly && shouldBump(result)) await client.query("update app_state set version = version + 1 where id = 1");
     await client.query("commit");
     return result;
   } catch (err) {

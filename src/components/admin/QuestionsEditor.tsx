@@ -1,15 +1,19 @@
 "use client";
 // Editor for a round's prepared questions: one card per question, open answer or multiple
-// choice, reorder and delete, plus a bulk paste for long lists. Saves the whole list at once.
+// choice, an optional picture (pick a file or paste a screenshot), reorder and delete, plus a
+// bulk paste for long lists. Saves the whole list at once.
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Check, ClipboardText, Plus, Trash, X } from "@phosphor-icons/react";
+import { ArrowDown, ArrowUp, Check, ClipboardText, Image as ImageIcon, Plus, Trash, X } from "@phosphor-icons/react";
 import { optionLetter } from "@/components/PromptOptions";
 import { Button, Field, Input } from "@/components/ui";
-import { api } from "@/lib/client";
+import { api, ApiError } from "@/lib/client";
 import { MAX_OPTIONS, MIN_OPTIONS, type PreparedQuestion } from "@/lib/types";
 import { errorText, IconButton, Textarea } from "./shared";
 
-type Draft = { key: string; text: string; kind: "open" | "choice"; answer: string; options: string[]; correct: number | null };
+type Draft = {
+  key: string; text: string; kind: "open" | "choice"; answer: string; options: string[]; correct: number | null;
+  image: string | null; uploading: boolean;
+};
 
 const newKey = () => crypto.randomUUID();
 
@@ -20,20 +24,24 @@ function toDraft(p: PreparedQuestion): Draft {
     answer: choice ? "" : p.answer,
     options: choice ? p.options : Array(MIN_OPTIONS).fill(""),
     correct: choice ? Math.max(0, p.options.indexOf(p.answer)) : null,
+    image: p.image, uploading: false,
   };
 }
 
-const blankDraft = (): Draft => ({ key: newKey(), text: "", kind: "open", answer: "", options: Array(MIN_OPTIONS).fill(""), correct: null });
+const blankDraft = (): Draft => ({
+  key: newKey(), text: "", kind: "open", answer: "", options: Array(MIN_OPTIONS).fill(""), correct: null, image: null, uploading: false,
+});
 
 function toPayload(d: Draft): PreparedQuestion {
-  if (d.kind === "open") return { text: d.text.trim(), answer: d.answer.trim(), options: [] };
+  if (d.kind === "open") return { text: d.text.trim(), answer: d.answer.trim(), options: [], image: d.image };
   const options = d.options.map((o) => o.trim());
-  return { text: d.text.trim(), answer: d.correct == null ? "" : options[d.correct], options };
+  return { text: d.text.trim(), answer: d.correct == null ? "" : options[d.correct], options, image: d.image };
 }
 
 /** Mirrors the server's rules so problems show on the card instead of as one toast. */
 function problemWith(d: Draft): string | null {
   if (!d.text.trim()) return "Write the question.";
+  if (d.uploading) return "Wait for the picture to finish uploading.";
   if (d.kind === "open") return null;
   const options = d.options.map((o) => o.trim().toLowerCase());
   if (options.some((o) => !o)) return "Fill in every option or remove the empty ones.";
@@ -179,6 +187,7 @@ function QuestionCard({
       onChange({ kind, answer: d.correct == null ? d.answer : d.options[d.correct] ?? "" });
     }
   };
+  const picture = usePictureUpload(onChange);
   const setOption = (i: number, value: string) => onChange({ options: d.options.map((o, j) => (j === i ? value : o)) });
   const removeOption = (i: number) => {
     const correct = d.correct == null || d.correct === i ? null : d.correct > i ? d.correct - 1 : d.correct;
@@ -210,7 +219,14 @@ function QuestionCard({
       <Textarea
         value={d.text} onChange={(e) => onChange({ text: e.target.value })} rows={2} maxLength={2000}
         placeholder="What does HTTP stand for?" aria-label={`Question ${index + 1}`} className="min-h-20!"
+        onPaste={(e) => {
+          const file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+          if (!file) return;
+          e.preventDefault();
+          void picture.upload(file);
+        }}
       />
+      <PictureField image={d.image} uploading={d.uploading} error={picture.error} onPick={(f) => void picture.upload(f)} onRemove={() => onChange({ image: null })} />
 
       {d.kind === "open" ? (
         <Field label="Answer" hint="Optional. Shown to the host and scorer.">
@@ -247,6 +263,65 @@ function QuestionCard({
 
       {problem ? <p className="text-sm text-danger">{problem}</p> : null}
     </li>
+  );
+}
+
+/** Uploads a picture for one question card and reports progress through the draft. */
+function usePictureUpload(onChange: (patch: Partial<Draft>) => void) {
+  const [error, setError] = useState("");
+  const upload = async (file: File) => {
+    setError("");
+    onChange({ uploading: true });
+    try {
+      const res = await fetch("/api/admin/images", { method: "POST", body: file, headers: { "Content-Type": file.type || "application/octet-stream" } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new ApiError(res.status, data.error ?? "Couldn't upload the picture.");
+      onChange({ image: data.id, uploading: false });
+    } catch (err) {
+      setError(errorText(err, "Couldn't upload the picture. Check your connection."));
+      onChange({ uploading: false });
+    }
+  };
+  return { upload, error };
+}
+
+const PICTURE_TYPES = "image/png,image/jpeg,image/webp,image/gif";
+
+function PictureField({
+  image, uploading, error, onPick, onRemove,
+}: { image: string | null; uploading: boolean; error: string; onPick: (file: File) => void; onRemove: () => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const pick = () => input.current?.click();
+  return (
+    <div className="grid gap-2">
+      <input
+        ref={input} type="file" accept={PICTURE_TYPES} hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) onPick(file);
+        }}
+      />
+      {image ? (
+        <div className="flex flex-wrap items-end gap-3">
+          {/* eslint-disable-next-line @next/next/no-img-element -- private, staff-only picture */}
+          <img
+            src={`/api/images/${image}`} alt="Question picture"
+            className="max-h-40 max-w-full rounded-xl bg-white/5 object-contain outline-1 -outline-offset-1 outline-white/10"
+          />
+          <div className="flex gap-1">
+            <Button variant="ghost" size="sm" onClick={pick} busy={uploading}>Replace</Button>
+            <Button variant="ghost" size="sm" onClick={onRemove} disabled={uploading}><X size={16} /> Remove</Button>
+          </div>
+        </div>
+      ) : (
+        <Button variant="ghost" size="sm" className="justify-self-start" onClick={pick} busy={uploading}>
+          <ImageIcon size={16} /> {uploading ? "Uploading picture" : "Add picture"}
+          <span className="hidden font-normal text-muted sm:inline">· or paste a screenshot into the question</span>
+        </Button>
+      )}
+      {error ? <p className="text-sm text-danger" role="alert">{error}</p> : null}
+    </div>
   );
 }
 

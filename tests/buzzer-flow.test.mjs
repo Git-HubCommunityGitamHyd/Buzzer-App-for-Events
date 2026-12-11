@@ -14,20 +14,25 @@ const PROMPT = {
   text: `${tag}: what does HTTP stand for?`,
   answer: `${tag}-secret-answer`,
   options: ["Hyper Tool Protocol", `${tag}-secret-answer`, "High Transfer Port"],
+  image: null,
 };
+/** A PNG signature plus unique bytes: enough for the server's type check. */
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...new TextEncoder().encode(tag)]);
 
 /** Tiny client that keeps the login cookie like a browser would. */
 function client() {
   let cookie = "";
-  return async function call(path, body, method) {
+  /** `type` sends `body` as raw bytes or a stream instead of JSON. */
+  return async function call(path, body, method, type) {
     const res = await fetch(BASE + path, {
       method: method ?? (body === undefined ? "GET" : "POST"),
-      headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(cookie ? { Cookie: cookie } : {}) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { ...(body === undefined ? {} : { "Content-Type": type ?? "application/json" }), ...(cookie ? { Cookie: cookie } : {}) },
+      body: body === undefined ? undefined : type ? body : JSON.stringify(body),
+      ...(body instanceof ReadableStream ? { duplex: "half" } : {}),
     });
     const set = res.headers.get("set-cookie");
     if (set) cookie = set.split(";")[0];
-    return { status: res.status, data: await res.json().catch(() => ({})) };
+    return { status: res.status, headers: res.headers, data: await res.json().catch(() => ({})) };
   };
 }
 
@@ -86,7 +91,55 @@ describe("event setup", () => {
     assert.equal((await put([{ text: "Q", answer: "A", options: ["A", "a"] }])).status, 400, "options must differ");
     assert.equal((await put([{ text: "Q", answer: "B", options: ["A", "B"] }, { text: "Open one", answer: "" }])).status, 200);
     const saved = (await admin(`/api/admin/events/${eventId}/rounds`)).data.rounds[1].prompts;
-    assert.deepEqual(saved, [{ text: "Q", answer: "B", options: ["A", "B"] }, { text: "Open one", answer: "", options: [] }]);
+    assert.deepEqual(saved, [{ text: "Q", answer: "B", options: ["A", "B"], image: null }, { text: "Open one", answer: "", options: [], image: null }]);
+  });
+
+  it("allows up to eight options", async () => {
+    const { rounds } = (await admin(`/api/admin/events/${eventId}/rounds`)).data;
+    const options = (n) => Array.from({ length: n }, (_, i) => `Option ${i + 1}`);
+    const put = (n) => admin(`/api/admin/rounds/${rounds[2].id}/prompts`, { prompts: [{ text: "Q", answer: "Option 1", options: options(n) }] }, "PUT");
+    assert.equal((await put(8)).status, 200);
+    assert.equal((await put(9)).status, 400);
+  });
+
+  it("keeps question pictures for staff and rejects anything but raster images", async () => {
+    const upload = await admin("/api/admin/images", PNG, "POST", "image/png");
+    assert.equal(upload.status, 200);
+    const { id } = upload.data;
+    assert.match(id, /^[0-9a-f]{64}$/);
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(PNG.subarray(0, 4));
+        controller.enqueue(PNG.subarray(4));
+        controller.close();
+      },
+    });
+    const reupload = await admin("/api/admin/images", stream, "POST", "image/png");
+    assert.equal(reupload.status, 200);
+    assert.equal(reupload.data.id, id);
+    const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    assert.equal((await admin("/api/admin/images", svg, "POST", "image/png")).status, 415, "checks the bytes, not the header");
+    assert.equal((await teams[0].call("/api/admin/images", PNG, "POST", "image/png")).status, 403);
+
+    const { rounds } = (await admin(`/api/admin/events/${eventId}/rounds`)).data;
+    const put = (image) => admin(`/api/admin/rounds/${rounds[2].id}/prompts`, { prompts: [{ text: "What does this print?", answer: "6 5", image }] }, "PUT");
+    assert.equal((await put("0".repeat(64))).status, 400, "unknown picture");
+    assert.equal((await put(id)).status, 200);
+    assert.equal((await admin(`/api/admin/events/${eventId}/rounds`)).data.rounds[2].prompts[0].image, id);
+
+    const image = await admin(`/api/images/${id}`);
+    assert.equal(image.status, 200);
+    assert.match(image.headers.get("cache-control"), /\bno-store\b/);
+    assert.equal((await teams[0].call(`/api/images/${id}`)).status, 403, "a picture can give the question away");
+    assert.equal((await admin("/api/images/not-a-hash")).status, 404);
+  });
+
+  it("saves a stage theme from the list only", async () => {
+    const path = `/api/admin/events/${eventId}`;
+    assert.equal((await admin(path, { theme: "not-a-theme" }, "PATCH")).status, 400);
+    assert.equal((await admin(path, { theme: "brutal" }, "PATCH")).status, 200);
+    assert.equal((await admin(path)).data.theme, "brutal");
+    assert.equal((await state()).event.theme, "brutal");
   });
 
   it("generates logins for teams added without one", async () => {
@@ -96,7 +149,7 @@ describe("event setup", () => {
     assert.equal(res.status, 200);
     const [c] = res.data.created;
     assert.equal(c.username, "null-pointers");
-    assert.ok(c.password.length >= 8);
+    assert.match(c.password, /^[\w-]{12}$/);
   });
 
   it("generates an editable username for a short team name", async () => {
@@ -132,24 +185,40 @@ describe("event setup", () => {
     assert.equal((await game({ action: "end", eventId })).status, 409);
     assert.equal((await state()).event.status, "open");
   });
+
+  it("rejects stage changes during check-in", async () => {
+    assert.equal((await game({ action: "stage", eventId, view: "board" })).status, 409);
+    assert.equal((await state()).event.stageView, "live");
+  });
+
+  it("reports malformed resource IDs as client errors", async () => {
+    assert.equal((await admin("/api/admin/events/not-a-uuid")).status, 400);
+  });
 });
 
 describe("buzzer flow", () => {
   it("rejects buzzes before the event is live", async () => {
-    const res = await teams[0].call("/api/team", { action: "buzz", questionId: crypto.randomUUID() });
+    const res = await teams[0].call("/api/team", { action: "buzz", questionId: crypto.randomUUID(), attempt: null });
     assert.deepEqual(res.data, { ok: false, reason: "not-live" });
   });
 
-  it("orders simultaneous buzzes and gives each team one slot", async () => {
+  it("advances only once when two hosts start the same next question", async () => {
     assert.equal((await game({ action: "live", eventId })).status, 200);
-    await game({ action: "next", eventId, open: true });
+    const { event } = await state();
+    const next = { action: "next", eventId, roundId: event.round.id, questionId: null };
+    const calls = await Promise.all([game(next), game(next)]);
+    assert.deepEqual(calls.map(({ status }) => status).sort(), [200, 409]);
+    assert.equal((await state()).question.number, 1);
+  });
+
+  it("orders simultaneous buzzes and gives each team one slot", async () => {
     const q = (await state()).question;
 
-    const results = await Promise.all(teams.map((t) => t.call("/api/team", { action: "buzz", questionId: q.id })));
+    const results = await Promise.all(teams.map((t) => t.call("/api/team", { action: "buzz", questionId: q.id, attempt: q.attempt })));
     const positions = results.map((r) => r.data.position).sort();
     assert.deepEqual(positions, [1, 2, 3]);
 
-    const again = await teams[0].call("/api/team", { action: "buzz", questionId: q.id });
+    const again = await teams[0].call("/api/team", { action: "buzz", questionId: q.id, attempt: q.attempt });
     assert.deepEqual(again.data, { ok: false, reason: "already" });
   });
 
@@ -159,6 +228,22 @@ describe("buzzer flow", () => {
     const teamView = await teams[0].call("/api/state");
     assert.equal(teamView.data.staff, null);
     assert.ok(!JSON.stringify(teamView.data).includes(PROMPT.answer));
+  });
+
+  it("lets the host reveal the answer and put overview slides on the stage", async () => {
+    const { question } = await state();
+    assert.equal(question.revealed, false);
+    assert.equal((await game({ action: "reveal", questionId: question.id, revealed: true })).status, 200);
+    assert.equal((await state()).question.revealed, true);
+    assert.equal((await teams[0].call("/api/game", { action: "reveal", questionId: question.id, revealed: false })).status, 403);
+    const teamView = (await teams[0].call("/api/state")).data;
+    assert.ok(!JSON.stringify(teamView).includes(PROMPT.answer), "revealing on stage doesn't send the answer to phones");
+    assert.equal((await game({ action: "reveal", questionId: question.id, revealed: false })).status, 200);
+
+    assert.equal((await game({ action: "stage", eventId, view: "board" })).status, 200);
+    assert.equal((await state()).event.stageView, "board");
+    assert.equal((await game({ action: "stage", eventId, view: "podium" })).status, 400);
+    assert.equal((await game({ action: "stage", eventId, view: "live" })).status, 200);
   });
 
   it("scores the first answer, then steals with steal points", async () => {
@@ -175,7 +260,15 @@ describe("buzzer flow", () => {
     const { data: { events } } = await admin("/api/admin/events");
     const leader = events.find((event) => event.id === eventId).leader;
     assert.equal(s.teams.find((team) => team.name === leader).score, 0);
-    assert.equal((await game({ action: "mark", buzzId: second.id, result: "correct" })).status, 200);
+    const [mark, ...snapshots] = await Promise.all([
+      game({ action: "mark", buzzId: second.id, result: "correct" }), state(), state(), state(),
+    ]);
+    assert.equal(mark.status, 200);
+    for (const snap of snapshots) {
+      const correct = snap.question.buzzes.find((b) => b.id === second.id).result === "correct";
+      assert.equal(snap.teams.find((t) => t.id === second.teamId).score, correct ? POINTS.stealPoints : 0);
+      assert.equal(snap.question.revealed, correct);
+    }
 
     s = await state();
     const byId = Object.fromEntries(s.teams.map((t) => [t.id, t.score]));
@@ -183,6 +276,17 @@ describe("buzzer flow", () => {
     assert.equal(byId[second.teamId], POINTS.stealPoints);
     assert.equal(s.question.status, "closed");
     assert.equal(s.question.answeringBuzzId, null);
+    assert.equal(s.question.revealed, true);
+  });
+
+  it("can hide an answer after a correct mark and protects the displayed prompt", async () => {
+    const { event, question } = await state();
+    const path = `/api/admin/rounds/${event.round.id}/prompts`;
+    const other = { text: "A later question", answer: "A later answer" };
+    assert.equal((await admin(path, { prompts: [other, PROMPT] }, "PUT")).status, 409);
+    assert.equal((await admin(path, { prompts: [PROMPT, other] }, "PUT")).status, 200);
+    assert.equal((await game({ action: "reveal", questionId: question.id, revealed: false })).status, 200);
+    assert.equal((await state()).question.revealed, false);
   });
 
   it("shows the points awarded even after the round rules change", async () => {
@@ -213,17 +317,26 @@ describe("buzzer flow", () => {
   });
 
   it("undo restores the previous call and reopens the question", async () => {
-    assert.equal((await game({ action: "undo", questionId: (await state()).question.id })).status, 200);
+    const { question } = await state();
+    const undo = { action: "undo", questionId: question.id, buzzId: question.buzzes[1].id };
+    assert.equal((await game(undo)).status, 200);
+    assert.equal((await game(undo)).status, 409);
     const s = await state();
     const second = s.question.buzzes[1];
     assert.equal(second.result, null);
     assert.equal(s.question.answeringBuzzId, second.id);
     assert.equal(s.question.status, "open");
     assert.equal(s.teams.find((t) => t.id === second.teamId).score, 0);
+    assert.equal(s.question.buzzes[0].result, "wrong");
   });
 
   it("reset with undo clears buzzes and this question's points", async () => {
-    assert.equal((await game({ action: "reset", questionId: (await state()).question.id, undoPoints: true })).status, 200);
+    const { question } = await state();
+    const reset = { action: "reset", questionId: question.id, attempt: question.attempt, undoPoints: true };
+    assert.equal((await game(reset)).status, 200);
+    assert.equal((await game(reset)).status, 409);
+    const late = await teams[0].call("/api/team", { action: "buzz", questionId: question.id, attempt: question.attempt });
+    assert.deepEqual(late.data, { ok: false, reason: "stale" });
     const s = await state();
     assert.equal(s.question.buzzes.length, 0);
     assert.equal(s.question.status, "open");
@@ -232,7 +345,7 @@ describe("buzzer flow", () => {
 
   it("closes the question once every team has answered wrong", async () => {
     const q = (await state()).question;
-    for (const t of teams) await t.call("/api/team", { action: "buzz", questionId: q.id });
+    for (const t of teams) await t.call("/api/team", { action: "buzz", questionId: q.id, attempt: q.attempt });
     for (let i = 0; i < teams.length; i++) {
       const s = await state();
       await game({ action: "mark", buzzId: s.question.answeringBuzzId, result: "wrong" });
@@ -244,14 +357,14 @@ describe("buzzer flow", () => {
   });
 
   it("rejects buzzes on a stale or locked question", async () => {
-    const old = (await state()).question.id;
-    await game({ action: "next", eventId, open: false });
-    const stale = await teams[0].call("/api/team", { action: "buzz", questionId: old });
+    const { event, question: old } = await state();
+    assert.equal((await game({ action: "next", eventId, roundId: event.round.id, questionId: old.id, open: false })).status, 200);
+    const stale = await teams[0].call("/api/team", { action: "buzz", questionId: old.id, attempt: old.attempt });
     assert.deepEqual(stale.data, { ok: false, reason: "stale" });
 
     const q = (await state()).question;
-    assert.equal((await game({ action: "reset", questionId: old })).status, 409);
-    const locked = await teams[0].call("/api/team", { action: "buzz", questionId: q.id });
+    assert.equal((await game({ action: "reset", questionId: old.id, attempt: old.attempt })).status, 409);
+    const locked = await teams[0].call("/api/team", { action: "buzz", questionId: q.id, attempt: q.attempt });
     assert.deepEqual(locked.data, { ok: false, reason: "locked" });
   });
 
@@ -301,10 +414,19 @@ describe("access control", () => {
     const view = (await teams[0].call("/api/state")).data;
     assert.equal(view.event, null);
     assert.deepEqual(view.teams, []);
-    const buzz = await teams[0].call("/api/team", { action: "buzz", questionId: crypto.randomUUID() });
+    assert.equal(view.staff, null);
+    const buzz = await teams[0].call("/api/team", { action: "buzz", questionId: crypto.randomUUID(), attempt: null });
     assert.deepEqual(buzz.data, { ok: false, reason: "not-live" });
     assert.equal((await teams[0].call("/api/team", { action: "sound", sound: "classic" })).status, 409);
     assert.equal((await client()("/api/auth/team", { username: teams[0].username, password: PASSWORD })).status, 409);
+  });
+
+  it("shows the ended event's podium on the stage", async () => {
+    const { staff } = await state();
+    assert.equal(staff.finale.id, eventId);
+    assert.equal(staff.finale.teams.length, 3);
+    const scores = staff.finale.teams.map((t) => t.score);
+    assert.deepEqual(scores, [...scores].sort((a, b) => b - a));
   });
 
   it("keeps results after the event ends", async () => {
@@ -317,13 +439,16 @@ describe("access control", () => {
   it("keeps the previous round's question closed when switching rounds", async () => {
     assert.equal((await admin(statusPath(eventId), { to: "resume" })).status, 200);
     const { question, rounds } = await state();
-    const prompt = { text: "What does || do?", answer: "Logical OR", options: [] };
+    const prompt = { text: "What does || do?", answer: "Logical OR", options: [], image: null };
     assert.equal((await admin(`/api/admin/rounds/${rounds[1].id}/prompts`, { prompts: [prompt] }, "PUT")).status, 200);
     assert.equal((await game({ action: "round", roundId: rounds[1].id })).status, 200);
     assert.equal((await state()).question, null);
-    assert.equal((await game({ action: "reset", questionId: question.id })).status, 409);
-    assert.equal((await game({ action: "next", eventId })).status, 200);
+    assert.equal((await game({ action: "reset", questionId: question.id, attempt: question.attempt })).status, 409);
+    assert.equal((await game({ action: "next", eventId, roundId: rounds[0].id, questionId: question.id })).status, 409);
+    assert.equal((await game({ action: "stage", eventId, view: "board" })).status, 200);
+    assert.equal((await game({ action: "next", eventId, roundId: rounds[1].id, questionId: null })).status, 200);
     const next = await state();
+    assert.equal(next.event.stageView, "live", "a new question puts the stage back on the game");
     assert.equal(next.question.number, 1);
     assert.deepEqual(next.staff.prompt, prompt);
     assert.equal((await game({ action: "end", eventId })).status, 200);

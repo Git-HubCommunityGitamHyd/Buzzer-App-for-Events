@@ -12,10 +12,10 @@ export type EventSummary = {
 
 export type EventDetails = {
   id: string; name: string; tagline: string; eventDate: string; venue: string;
-  status: EventStatus; showLeaderboard: boolean; createdAt: string; startedAt: string | null; endedAt: string | null;
+  status: EventStatus; showLeaderboard: boolean; theme: string; createdAt: string; startedAt: string | null; endedAt: string | null;
 };
 
-const EVENT_COLUMNS = `id, name, tagline, event_date as "eventDate", venue, status, show_leaderboard as "showLeaderboard",
+const EVENT_COLUMNS = `id, name, tagline, event_date as "eventDate", venue, status, show_leaderboard as "showLeaderboard", theme,
   created_at as "createdAt", started_at as "startedAt", ended_at as "endedAt"`;
 
 /**
@@ -65,7 +65,7 @@ export async function createEvent(input: { name: string; copyRoundsFrom?: string
           [id, r.id],
         );
         await c.query(
-          "insert into prompts (round_id, position, text, answer, options) select $1, position, text, answer, options from prompts where round_id = $2",
+          "insert into prompts (round_id, position, text, answer, options, image_id) select $1, position, text, answer, options, image_id from prompts where round_id = $2",
           [copy.rows[0].id, r.id],
         );
       }
@@ -102,7 +102,7 @@ export async function listTeams(eventId: string): Promise<EventTeam[]> {
 
 export async function listRounds(eventId: string) {
   const { rows } = await db().query<RoundRow & { prompts: PreparedQuestion[] }>(
-    `select r.*, coalesce((select json_agg(json_build_object('text', p.text, 'answer', p.answer, 'options', p.options) order by p.position)
+    `select r.*, coalesce((select json_agg(json_build_object('text', p.text, 'answer', p.answer, 'options', p.options, 'image', p.image_id) order by p.position)
                             from prompts p where p.round_id = r.id), '[]') as prompts
        from rounds r where r.event_id = $1 order by r.position, r.created_at`,
     [eventId],

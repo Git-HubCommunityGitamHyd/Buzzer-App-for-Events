@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { handle, readBody } from "@/lib/api";
 import { hashPassword, requireRole } from "@/lib/auth";
@@ -14,12 +14,11 @@ export async function GET(_req: Request, ctx: RouteContext<"/api/admin/events/[i
   }, { write: false });
 }
 
-const WORDS = ["byte", "pixel", "stack", "cloud", "kernel", "octo", "commit", "merge", "lambda", "token", "vector", "socket", "cache", "patch"];
+const GENERATED_PASSWORD_BYTES = 9;
 const MAX_TEAMS_PER_REQUEST = 100;
 
 function generatePassword() {
-  const pick = () => WORDS[randomInt(WORDS.length)];
-  return `${pick()}-${pick()}-${randomInt(10, 100)}`;
+  return randomBytes(GENERATED_PASSWORD_BYTES).toString("base64url");
 }
 
 function slug(name: string) {

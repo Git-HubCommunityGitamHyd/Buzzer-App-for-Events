@@ -36,7 +36,7 @@ export function ScoringPanel({
 }) {
   const info = answeringInfo(snapshot);
   const q = snapshot.question;
-  const canUndo = !!q?.buzzes.some((b) => b.result);
+  const lastScored = q?.buzzes.findLast((b) => b.result);
 
   const mark = async (result: "correct" | "wrong") => {
     if (!info) return;
@@ -49,8 +49,8 @@ export function ScoringPanel({
   };
 
   const undo = async () => {
-    if (!q) return;
-    const ok = await run("undo", { action: "undo", questionId: q.id });
+    if (!q || !lastScored) return;
+    const ok = await run("undo", { action: "undo", questionId: q.id, buzzId: lastScored.id });
     if (ok) onScored?.("Last call undone");
   };
 
@@ -88,7 +88,7 @@ export function ScoringPanel({
           {info ? <span className="tnum font-mono text-sm opacity-80">{signed(info.correct)}</span> : null}
         </button>
       </div>
-      <Button variant="ghost" size="sm" onClick={undo} disabled={!canUndo} busy={busy === "undo"} className="justify-self-center">
+      <Button variant="ghost" size="sm" onClick={undo} disabled={!lastScored} busy={busy === "undo"} className="justify-self-center">
         <ArrowCounterClockwise size={16} /> Undo last call
       </Button>
     </div>

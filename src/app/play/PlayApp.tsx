@@ -77,7 +77,7 @@ function buzzerStatus(s: GameSnapshot, teamId: string, pendingFor: string | null
 
   const mine = q.buzzes.findIndex((b) => b.teamId === teamId);
   if (mine === -1) {
-    if (pendingFor === q.id) return { look: "pressed", label: "Sent", sub: "Checking your spot", canBuzz: false };
+    if (pendingFor === `${q.id}:${q.attempt}`) return { look: "pressed", label: "Sent", sub: "Checking your spot", canBuzz: false };
     if (q.status === "open") return { look: "ready", label: "Buzz", sub: "Tap the moment you know it", canBuzz: true };
     if (q.status === "locked") return { look: "idle", label: "Locked", sub: "Buzzers open soon", canBuzz: false };
     return { look: "idle", label: "Closed", sub: "Wait for the next question", canBuzz: false };
@@ -149,9 +149,12 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
     unlockAudio();
     playBuzzer(sound);
     if (haptics) navigator.vibrate?.(40);
-    setPendingFor(q.id);
+    const key = `${q.id}:${q.attempt}`;
+    setPendingFor(key);
     try {
-      const res = await api<{ ok: true; position: number } | { ok: false; reason: string }>("/api/team", { action: "buzz", questionId: q.id });
+      const res = await api<{ ok: true; position: number } | { ok: false; reason: string }>("/api/team", {
+        action: "buzz", questionId: q.id, attempt: q.attempt,
+      });
       if (!res.ok) {
         const msg: Record<string, string> = {
           locked: "Buzzers are locked right now.",
@@ -164,7 +167,7 @@ function TeamScreen({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
       toast.show(err instanceof ApiError ? err.message : "Buzz didn't go through. Try again.");
     } finally {
       // The next snapshot shows our real position; drop the optimistic state shortly after.
-      setTimeout(() => setPendingFor((p) => (p === q.id ? null : p)), 1500);
+      setTimeout(() => setPendingFor((p) => (p === key ? null : p)), 1500);
     }
   };
 

@@ -22,9 +22,9 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/admin/events/[
     await tx(async (c) => {
       const { rowCount } = await c.query(
         `update events set name = coalesce($2, name), tagline = coalesce($3, tagline), event_date = coalesce($4, event_date),
-                venue = coalesce($5, venue), show_leaderboard = coalesce($6, show_leaderboard)
+                venue = coalesce($5, venue), show_leaderboard = coalesce($6, show_leaderboard), theme = coalesce($7, theme)
           where id = $1`,
-        [id, p.name ?? null, p.tagline ?? null, p.eventDate ?? null, p.venue ?? null, p.showLeaderboard ?? null],
+        [id, p.name ?? null, p.tagline ?? null, p.eventDate ?? null, p.venue ?? null, p.showLeaderboard ?? null, p.theme ?? null],
       );
       if (!rowCount) throw new HttpError(404, "Event not found.");
     });

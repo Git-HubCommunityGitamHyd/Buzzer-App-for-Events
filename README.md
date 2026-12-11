@@ -9,7 +9,8 @@ Everything belongs to an **event**: Tech Trivia at EPOCH 5 is one event, next ye
 
 - **Teams** are added per event, with their members and a generated username and password. Next year you start a new event with new teams, and the old event stays as a record of who played and how they did.
 - **Rounds** are per event. Each has its own points for a correct answer, a wrong answer and a steal. New events start with the rounds from the rules slide, or copy rounds from an earlier event.
-- **Questions** are optional. Add them per round as open-answer or multiple-choice (2 to 6 options, one marked correct), reorder them, or paste many at once as `question | answer` lines. The host and scorer see question N when the host is on question N, with the answer; teams never receive them. Leave rounds empty if you read questions from slides.
+- **Questions** are optional. Add them per round as open-answer or multiple-choice (2 to 8 options, one marked correct), reorder them, or paste many at once as `question | answer` lines. Any question can have a picture (a code screenshot, a flag, a logo): pick a file or paste a screenshot into the question. Pictures are PNG, JPEG, WebP or GIF up to 3 MB, stored in Postgres. The host, scorer and stage see question N when the host is on question N; teams never receive question text, answers or pictures. You can also import a whole deck (see below), or leave rounds empty and read questions from slides.
+- **Stage theme** is per event: 21 themes for the projector screen, from GitHub Dark (the default) to themes for any club (game show, sports, cinema, library, festival and more). Pick one in the event's Settings, with a live preview.
 
 An event moves through four states:
 
@@ -29,12 +30,13 @@ Only one event can be open or live at a time. The database enforces it.
 | `/` | Everyone | Public page for the upcoming or running event: rounds and points, how a question works, FAQ |
 | `/play` | Teams | Sign in, the big red buzzer, buzzer sound, leaderboard |
 | `/staff` | Staff and admin | Sign in, then choose host, scorer or admin |
-| `/host` | Host laptop (next to the slides) | Who buzzed first (plays their sound), the prepared question and answer, buzz queue, round switcher, next / lock / reset / close |
+| `/host` | Host laptop | Who buzzed first (plays their sound), the prepared question and answer, buzz queue, round switcher, next / lock / reset / close, what the stage shows, reveal the answer on stage |
+| `/stage` | Projector (the laptop's second display) | The slides, driven by the game: welcome with a join QR code during check-in, round cards, the question with its options or picture, the buzz and steal moments, the correct answer, leaderboard, and the podium after the event ends. Press `F` for full screen |
 | `/scorer` | Scorer phone | The answer, then big Correct / Wrong buttons for whoever is answering, undo |
 | `/admin` | Admin | All events and organisation settings |
 | `/admin/events/[id]` | Admin | One event: status and live scores, teams and logins, rounds and questions, results and CSV export, settings |
 
-Host keyboard shortcuts: `N` next question, `L` lock or open buzzers, `R` reset buzzers.
+Host keyboard shortcuts: `N` next question, `L` lock or open buzzers, `R` reset buzzers, `A` show or hide the answer on stage, `B` leaderboard on stage.
 
 Who can do what, and how it's enforced, is in [docs/roles.md](docs/roles.md).
 
@@ -43,10 +45,11 @@ Who can do what, and how it's enforced, is in [docs/roles.md](docs/roles.md).
 1. **Admin > New event.** Name it, and copy rounds from a past event or start with the default rounds.
 2. **Teams tab.** Paste the registered teams, one per line: `Team name | member, member`. Logins are generated. Copy them or download the CSV now, because passwords can't be shown again.
 3. **Rounds tab.** Adjust names and points. Optionally open a round's questions to add open-answer or multiple-choice questions.
-4. **Settings tab.** Date, venue and tagline for the public page, and whether teams see the full leaderboard.
+4. **Settings tab.** Date, venue and tagline for the public page, whether teams see the full leaderboard, and the stage theme.
 5. **Overview > Open check-in.** Teams sign in at `/play` and appear on the host lobby.
-6. **Host screen > Go live**, then **Next question** for each question.
-7. **End event** when you're done. Results stay under the event, with a per-round breakdown and the full scoring log.
+6. **Projector.** Extend the laptop's display to the projector, open **Stage** from the host screen, drag it to the projector and press `F`. It shows the welcome QR now and follows the game from here.
+7. **Host screen > Go live**, then **Next question** for each question. Use **On stage** to show the rounds or the leaderboard between questions, and **Show answer on stage** once the room has heard the answer.
+8. **End event** when you're done. The stage shows the podium for the next few hours. Results stay under the event, with a per-round breakdown and the full scoring log.
 
 ## How a question works
 
@@ -55,6 +58,18 @@ Who can do what, and how it's enforced, is in [docs/roles.md](docs/roles.md).
 3. The first team in the queue answers. The scorer taps **Correct** (round's correct points, question closes) or **Wrong** (round's wrong points, usually negative).
 4. After a wrong answer the next team in the queue answers as a **steal**, using the round's steal points (smaller reward, no penalty by default). Teams that haven't buzzed yet can still buzz.
 5. **Reset** clears all buzzes on the question and reopens it, optionally removing points already given on it.
+6. On the stage, the answer appears when a team gets it right or the host reveals it.
+
+## Importing a deck
+
+If the questions already live in a PowerPoint deck, import them instead of typing:
+
+```bash
+npm run import:deck -- "Quiz.pptx" --key "Answer Key.md"                         # preview
+npm run import:deck -- "Quiz.pptx" --key "Answer Key.md" --event <eventId> --apply  # save
+```
+
+It expects round title slides (a section header, or just a number and a name) followed by question slides with the question in one text box and the options in another, one per line. A picture on a question slide comes along. The answer key is Markdown with `## Round N` headings and lines like `1. Question → **C (Option 3): Answer**`. `--apply` replaces the questions of the event's rounds in order (deck round 1 into the first round) through the admin API, so `npm run dev` or the deployed URL (`--url`) must be reachable. Keep decks and answer keys out of this repo.
 
 ## Edge cases handled
 
@@ -72,9 +87,10 @@ Who can do what, and how it's enforced, is in [docs/roles.md](docs/roles.md).
 
 ## Architecture
 
-- **Database** (`db/migrations`): `events` own `teams`, `rounds` (with optional `prompts`) and `questions`. `buzzes` and `score_events` hang off those. Scores are always the sum of `score_events`, so undo and adjustments are just rows.
+- **Database** (`db/migrations`): `events` own `teams`, `rounds` (with optional `prompts`) and `questions`. Question pictures live in `images`, keyed by the SHA-256 of their bytes. `buzzes` and `score_events` hang off those. Scores are always the sum of `score_events`, so undo and adjustments are just rows.
 - **Game engine** (`src/lib/game.ts`): every state change runs in a transaction that bumps `app_state.version`.
 - **Live updates** (`src/lib/hub.ts`, `/api/stream`): each server instance polls the version and pushes a fresh snapshot over Server-Sent Events when it changes. Streams close after 4 minutes and the browser reconnects, which keeps them inside Vercel's function time limit. If the stream drops, clients poll `/api/state`.
+- **Stage** (`src/lib/stage.ts`, `src/components/stage`): `stageModel()` turns the live snapshot into the slide to show; `<Stage>` draws it at 1920x1080 in any theme and scales it to the screen. Themes are CSS variables in `stage.css` plus background art in `decor.ts`; their list is `src/lib/themes.ts`.
 - **Auth** (`src/lib/auth.ts`): signed cookies, no session table. See [docs/roles.md](docs/roles.md).
 
 ## Local setup
@@ -119,4 +135,4 @@ npm run build
 npm test        # needs `npm run dev` running and no open event
 ```
 
-`npm test` plays a full event through the API: buzz order under simultaneous buzzes, steals and penalties, double-tap protection, undo, reset, stale and locked buzzes, auto-close, password changes, role checks, and team isolation between events. It creates its own events and deletes them afterwards, and refuses to run while a real event is open.
+`npm test` plays a full event through the API: question pictures and who can see them, stage themes, answer reveal and stage slides, buzz order under simultaneous buzzes, steals and penalties, double-tap protection, undo, reset, stale and locked buzzes, auto-close, password changes, role checks, and team isolation between events. It creates its own events and deletes them afterwards, and refuses to run while a real event is open.

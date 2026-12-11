@@ -144,7 +144,7 @@ function RoundEditor({
       </form>
       <div className="flex flex-wrap items-center gap-1 border-t border-white/5 pt-3">
         <Button variant="ghost" size="sm" onClick={onQuestions}>
-          <ListNumbers size={16} /> {round.prompts.length ? `${round.prompts.length} questions` : "Add questions"}
+          <ListNumbers size={16} /> {round.prompts.length ? `${round.prompts.length} ${round.prompts.length === 1 ? "question" : "questions"}` : "Add questions"}
         </Button>
         <span className="flex-1" />
         <IconButton disabled={first} onClick={() => onMove(-1)} aria-label="Move up"><ArrowUp size={18} /></IconButton>

@@ -100,7 +100,11 @@ export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement
 
 /** Downloads rows as a CSV file. */
 export function downloadCsv(filename: string, rows: (string | number)[][]) {
-  const esc = (v: string | number) => `"${String(v).replaceAll('"', '""')}"`;
+  const esc = (v: string | number) => {
+    // Spreadsheet apps can treat quoted text as a formula.
+    const text = typeof v === "string" && /^(?:[\t\r\n]|\s*[=+@-])/.test(v) ? `'${v}` : String(v);
+    return `"${text.replaceAll('"', '""')}"`;
+  };
   const csv = rows.map((r) => r.map(esc).join(",")).join("\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   const a = document.createElement("a");

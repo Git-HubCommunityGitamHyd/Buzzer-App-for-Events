@@ -40,3 +40,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# event content (decks, answer keys) stays out of the public repo
+*.pptx
+*.potx
+*[Aa]nswer*[Kk]ey*

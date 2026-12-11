@@ -1,12 +1,13 @@
 "use client";
-// Host screen: runs next to the slides. Shows who buzzed first (and plays their sound),
-// the buzz queue and the scoreboard, and drives the question flow. Keyboard: N next
-// question, L lock/unlock, R reset.
+// Host screen: the laptop side of the projector. Shows who buzzed first (and plays their
+// sound), the buzz queue and the scoreboard, drives the question flow and decides what the
+// /stage screen shows. Keyboard: N next question, L lock/unlock, R reset, A reveal the
+// answer on stage, B leaderboard on stage.
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "motion/react";
 import {
-  ArrowClockwise, ArrowRight, CaretLeft, Eye, EyeSlash, LockSimple, LockSimpleOpen, Play, SpeakerHigh, SpeakerSlash, StopCircle, Gauge, ListChecks,
+  ArrowClockwise, ArrowRight, CaretLeft, Check, Eye, EyeSlash, LockSimple, LockSimpleOpen, Play, Presentation, SpeakerHigh, SpeakerSlash, StopCircle, Gauge, ListChecks,
 } from "@phosphor-icons/react";
 import { BuzzQueue } from "@/components/BuzzQueue";
 import { Leaderboard } from "@/components/Leaderboard";
@@ -17,7 +18,7 @@ import { Button, buttonClass, ConnectionBadge, EmptyState, Spinner, TeamSwatch, 
 import { useAction } from "@/hooks/useAction";
 import { useGame } from "@/hooks/useGame";
 import { playBuzzer, unlockAudio } from "@/lib/sounds";
-import type { GameSnapshot, Me, PreparedQuestion } from "@/lib/types";
+import type { GameSnapshot, Me, PreparedQuestion, StageView } from "@/lib/types";
 
 const SOUND_KEY = "tt-host-sound";
 const AUTO_OPEN_KEY = "tt-host-auto-open";
@@ -40,7 +41,9 @@ function Host({ me }: { me: Me }) {
   const q = snapshot?.question;
   const event = snapshot?.event;
 
-  const next = () => event?.status === "live" && run("next", { action: "next", eventId: event.id, open: autoOpen });
+  const next = () => event?.status === "live" && event.round && run("next", {
+    action: "next", eventId: event.id, roundId: event.round.id, questionId: q?.id ?? null, open: autoOpen,
+  });
   const toggleLock = () => q && q.status !== "closed" && run("status", { action: "status", questionId: q.id, status: q.status === "open" ? "locked" : "open" });
   const reset = async () => {
     if (!q) return;
@@ -54,8 +57,11 @@ function Host({ me }: { me: Me }) {
         ? [{ id: "keep", label: "Keep points", variant: "secondary" }, { id: "undo", label: "Remove points", variant: "danger" }]
         : [{ id: "keep", label: "Reset" }],
     });
-    if (choice) await run("reset", { action: "reset", questionId: q.id, undoPoints: choice === "undo" });
+    if (choice) await run("reset", { action: "reset", questionId: q.id, attempt: q.attempt, undoPoints: choice === "undo" });
   };
+  const reveal = () => q && snapshot?.staff?.prompt && run("reveal", { action: "reveal", questionId: q.id, revealed: !q.revealed });
+  const setStage = (view: StageView) => event?.status === "live" && run("stage", { action: "stage", eventId: event.id, view });
+  const toggleBoard = () => setStage(event?.stageView === "board" ? "live" : "board");
   const end = async () => {
     if (!event) return;
     const choice = await confirm.ask({
@@ -67,17 +73,19 @@ function Host({ me }: { me: Me }) {
   };
 
   // Keyboard shortcuts for the person clicking through slides.
-  const keys = useRef({ next, toggleLock, reset });
+  const keys = useRef({ next, toggleLock, reset, reveal, toggleBoard });
   useEffect(() => {
-    keys.current = { next, toggleLock, reset };
+    keys.current = { next, toggleLock, reset, reveal, toggleBoard };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.target instanceof HTMLInputElement || document.querySelector("dialog[open]")) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target instanceof HTMLInputElement || document.querySelector("dialog[open]")) return;
       const k = e.key.toLowerCase();
       if (k === "n") void keys.current.next();
       if (k === "l") void keys.current.toggleLock();
       if (k === "r") void keys.current.reset();
+      if (k === "a") void keys.current.reveal();
+      if (k === "b") void keys.current.toggleBoard();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -104,6 +112,7 @@ function Host({ me }: { me: Me }) {
         >
           {soundOn ? <SpeakerHigh size={16} /> : <SpeakerSlash size={16} />} {soundOn ? "Sound on" : "Sound off"}
         </Button>
+        <a href="/stage" target="tt-stage" className={buttonClass("ghost", "sm")}><Presentation size={16} /> Stage</a>
         <Link href="/scorer" className={buttonClass("ghost", "sm")}><ListChecks size={16} /> Scorer</Link>
         {me.role === "admin" ? <Link href="/admin" className={buttonClass("ghost", "sm")}><Gauge size={16} /> Admin</Link> : null}
       </header>
@@ -116,12 +125,15 @@ function Host({ me }: { me: Me }) {
         <div className="grid flex-1 gap-6 px-4 pb-6 sm:px-6 lg:grid-cols-[1fr_360px]">
           <main className="grid content-start gap-6">
             <RoundBar snapshot={snapshot} run={run} busy={busy} />
+            {event.status === "live" ? <StageControls view={event.stageView} onChange={setStage} busy={busy === "stage"} /> : null}
             {event.status === "open" ? (
               <Lobby snapshot={snapshot} run={run} busy={busy} />
             ) : (
               <>
                 <Spotlight snapshot={snapshot} />
-                {q && snapshot.staff?.prompt ? <PromptCard key={q.id} number={q.number} prompt={snapshot.staff.prompt} /> : null}
+                {q && snapshot.staff?.prompt ? (
+                  <PromptCard key={q.id} number={q.number} prompt={snapshot.staff.prompt} onStage={q.revealed} onReveal={reveal} busy={busy === "reveal"} />
+                ) : null}
                 <div className="flex flex-wrap gap-2">
                   <Button size="lg" onClick={next} busy={busy === "next"}>
                     {q ? "Next question" : "Start question"} <ArrowRight size={18} weight="bold" /> <Kbd>N</Kbd>
@@ -221,23 +233,71 @@ function NoEvent({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
-/** The prepared question for this number, with the answer hidden until the host wants it. */
-function PromptCard({ number, prompt }: { number: number; prompt: PreparedQuestion }) {
-  const [showAnswer, setShowAnswer] = useState(false);
+const STAGE_VIEWS: { view: StageView; label: string }[] = [
+  { view: "live", label: "Game" },
+  { view: "rounds", label: "Rounds" },
+  { view: "board", label: "Leaderboard" },
+];
+
+/** What the projector shows. "Game" follows the questions; Next question switches back to it. */
+function StageControls({ view, onChange, busy }: { view: StageView; onChange: (v: StageView) => void; busy: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <span className="flex items-center gap-1.5 text-sm text-muted"><Presentation size={16} /> On stage</span>
+      <div role="radiogroup" aria-label="Stage shows" className="flex gap-1 rounded-2xl bg-surface p-1 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.05)]">
+        {STAGE_VIEWS.map((v) => (
+          <button
+            key={v.view} role="radio" aria-checked={view === v.view} disabled={busy}
+            onClick={() => view !== v.view && onChange(v.view)}
+            className={`h-9 rounded-xl px-3.5 text-sm font-medium transition-[background-color,color,scale] duration-150 active:scale-[0.96] ${
+              view === v.view ? "bg-surface-2 text-fg shadow-[0_0_0_1px_rgb(255_255_255/0.08)]" : "text-muted hover:text-fg"
+            }`}
+          >
+            {v.label}{v.view === "board" ? <Kbd>B</Kbd> : null}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The prepared question for this number. The answer shows in green by default so the host can
+ * call it for the scorer; "Hide answer" is there for when this screen is mirrored to the room.
+ * "Show on stage" puts the answer on the projector.
+ */
+function PromptCard({
+  number, prompt, onStage, onReveal, busy,
+}: { number: number; prompt: PreparedQuestion; onStage: boolean; onReveal: () => void; busy: boolean }) {
+  const [showAnswer, setShowAnswer] = useState(true);
   const choice = prompt.options.length > 0;
   return (
     <section className="panel grid gap-4 p-5">
       <p className="text-sm font-medium text-muted">Question {number}{choice ? " · Multiple choice" : ""}</p>
       <p className="text-xl leading-snug text-pretty">{prompt.text}</p>
+      {prompt.image ? (
+        // eslint-disable-next-line @next/next/no-img-element -- private, staff-only picture
+        <img src={`/api/images/${prompt.image}`} alt="Question picture" className="max-h-72 max-w-full justify-self-start rounded-xl bg-white/5 object-contain outline-1 -outline-offset-1 outline-white/10" />
+      ) : null}
       {choice ? <PromptOptions prompt={prompt} reveal={showAnswer} large /> : null}
-      {prompt.answer ? (
-        <div className="flex flex-wrap items-center gap-3">
-          <Button variant="ghost" size="sm" onClick={() => setShowAnswer((v) => !v)} aria-pressed={showAnswer}>
-            {showAnswer ? <EyeSlash size={16} /> : <Eye size={16} />} {showAnswer ? "Hide answer" : "Show answer"}
-          </Button>
-          {showAnswer && !choice ? <p className="font-medium text-accent">{prompt.answer}</p> : null}
+      {showAnswer && !choice && prompt.answer ? (
+        <div className="flex items-start gap-3 rounded-xl bg-accent-soft px-3 py-2.5 shadow-[inset_0_0_0_1px_rgb(63_185_80/0.5)]">
+          <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-accent text-[#04110a]"><Check size={14} weight="bold" /></span>
+          <p className="self-center text-base font-semibold text-pretty text-accent">{prompt.answer}</p>
         </div>
       ) : null}
+      <div className="flex flex-wrap gap-2">
+        {prompt.answer ? (
+          <Button variant={onStage ? "secondary" : "primary"} size="sm" onClick={onReveal} busy={busy} aria-pressed={onStage}>
+            <Presentation size={16} /> {onStage ? "Hide answer on stage" : "Show answer on stage"} <Kbd>A</Kbd>
+          </Button>
+        ) : null}
+        {prompt.answer ? (
+          <Button variant="ghost" size="sm" onClick={() => setShowAnswer((v) => !v)} aria-pressed={!showAnswer}>
+            {showAnswer ? <EyeSlash size={16} /> : <Eye size={16} />} {showAnswer ? "Hide answer here" : "Show answer here"}
+          </Button>
+        ) : null}
+      </div>
     </section>
   );
 }
@@ -265,7 +325,7 @@ function RoundBar({ snapshot, run, busy }: { snapshot: GameSnapshot; run: Run; b
       {round ? (
         <p className="tnum font-mono text-sm text-muted">
           +{round.correctPoints} / {round.wrongPoints} / steal +{round.stealPoints}
-          {snapshot.staff?.promptCount ? ` · ${snapshot.staff.promptCount} questions prepared` : ""}
+          {snapshot.staff?.promptCount ? ` · ${snapshot.staff.promptCount} ${snapshot.staff.promptCount === 1 ? "question" : "questions"} prepared` : ""}
         </p>
       ) : (
         <p className="text-sm text-warn">Pick a round to start asking questions.</p>

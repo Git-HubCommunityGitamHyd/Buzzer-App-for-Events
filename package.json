@@ -10,7 +10,8 @@
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
-    "test": "node --env-file-if-exists=.env.local --test tests/*.test.mjs"
+    "test": "node --env-file-if-exists=.env.local --test tests/*.test.mjs",
+    "import:deck": "node --env-file-if-exists=.env.local scripts/import-deck.mjs"
   },
   "dependencies": {
     "@phosphor-icons/react": "^2.1.10",
@@ -18,6 +19,7 @@
     "motion": "^15.0.2",
     "next": "16.5.1",
     "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "^0.0.1",
@@ -27,10 +29,12 @@
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
+    "fflate": "^0.8.4",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
   }
